@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!--
+            Debug-only: lets adb drive the session state machine in place of the phone.
+            Exported because `adb shell` runs as a different user; broadcasts are sent
+            explicitly by component name. Merged into debug builds only.
+        -->
+        <receiver
+            android:name="com.iarinaihos.vret.debug.DebugCommandReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.iarinaihos.vret.DEBUG_CMD" />
+            </intent-filter>
+        </receiver>
+    </application>
+
+</manifest>
