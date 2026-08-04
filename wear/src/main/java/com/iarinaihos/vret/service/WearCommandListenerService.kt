@@ -27,9 +27,11 @@ class WearCommandListenerService : WearableListenerService() {
         val command = String(messageEvent.data, Charsets.UTF_8).trim()
         Log.d(TAG, "Command received: $command")
 
-        // ECG_ON_DEMAND only runs while the app is in the foreground, so calibration has to
-        // bring the activity up first. This service itself is a background component.
-        if (command == CMD_CALIBRATE) bringAppToForeground()
+        // Any command that starts sensors needs the activity in front, for two reasons: ECG
+        // only runs in the foreground, and only a visible component may start the foreground
+        // service. This listener is a background component and cannot do either itself. Once
+        // that service is running the session continues with the screen off.
+        if (command in SENSOR_COMMANDS) bringAppToForeground()
 
         scope.launch {
             when (command) {
@@ -94,5 +96,8 @@ class WearCommandListenerService : WearableListenerService() {
         const val CMD_STOP = "STOP"
         const val CALIBRATION_CHANNEL_ID = "vret_calibration_channel"
         const val CALIBRATION_NOTIFICATION_ID = 2
+
+        /** Commands that start sensors, and therefore need the activity visible first. */
+        val SENSOR_COMMANDS = setOf(CMD_CALIBRATE, CMD_START, CMD_RESUME)
     }
 }

@@ -30,6 +30,15 @@ interface SensorDataSource {
 
     suspend fun startHr()
 
+    /**
+     * Asks the active trackers to deliver whatever they are holding.
+     *
+     * The heart rate tracker batches inter-beat intervals while the watch dozes and releases
+     * them in bursts of a minute or more. No data is lost, but a therapist watching live needs
+     * them as they happen, so delivery is forced on a short cycle during a session.
+     */
+    suspend fun flush()
+
     suspend fun stopAll()
 
     fun disconnect()
@@ -89,7 +98,11 @@ sealed class SensorError(val code: String, val message: String) {
 
     data object PermissionDenied : SensorError(
         "PERMISSION_DENIED",
-        "Body sensor permission was denied on the watch."
+        // Names both permissions on purpose: newer watches gate the sensors behind
+        // READ_HEART_RATE and BODY_SENSORS alone is silently insufficient, which is
+        // otherwise a confusing failure to diagnose.
+        "Sensor access denied on the watch. Grant heart rate access " +
+            "(READ_HEART_RATE, or Body sensors on older watches)."
     )
 
     data object SdkPolicyViolation : SensorError(

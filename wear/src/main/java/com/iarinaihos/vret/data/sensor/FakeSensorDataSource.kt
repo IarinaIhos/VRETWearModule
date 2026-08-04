@@ -134,6 +134,9 @@ class FakeSensorDataSource(
         }
     }
 
+    /** Synthetic signals are emitted as they are generated, so there is nothing to flush. */
+    override suspend fun flush() = Unit
+
     override suspend fun stopAll() {
         ecgJob?.cancel()
         ppgJob?.cancel()

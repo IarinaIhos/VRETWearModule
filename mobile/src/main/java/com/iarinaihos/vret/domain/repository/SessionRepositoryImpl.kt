@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlin.math.roundToInt
 
 class SessionRepositoryImpl(
     private val messageDataSource: MessageDataSource,
@@ -64,6 +65,10 @@ class SessionRepositoryImpl(
     private val _sensorError = MutableStateFlow<String?>(null)
     override val sensorError: StateFlow<String?> = _sensorError.asStateFlow()
 
+    private val _calibrationSecondsRemaining = MutableStateFlow(0)
+    override val calibrationSecondsRemaining: StateFlow<Int> =
+        _calibrationSecondsRemaining.asStateFlow()
+
     private val _lastSessionSummary = MutableStateFlow<SessionSummary?>(null)
     override val lastSessionSummary: StateFlow<SessionSummary?> =
         _lastSessionSummary.asStateFlow()
@@ -81,6 +86,7 @@ class SessionRepositoryImpl(
     private var watchNodeId: String? = null
 
     private val ecgBuffer = mutableListOf<Float>()
+    private val leadOffValues = mutableListOf<Int>()
     private val ppgWindow = PpgWindow()
     private var evaluator: AlertEvaluator? = null
     private var summaryBuilder: SessionSummaryBuilder? = null
@@ -106,6 +112,14 @@ class SessionRepositoryImpl(
         scope.launch {
             messageDataSource.getHrStream().collect { raw ->
                 val packet = WatchJson.hr(raw) ?: return@collect
+                // The watch's own heart rate uses the same optical sensor as PPG but a
+                // different code path, so it distinguishes "sensor sees nothing" from
+                // "we are reading the PPG values wrongly".
+                Log.i(
+                    TAG,
+                    "Watch HR: ${packet.hr} bpm, status=${packet.hrStatus}, " +
+                        "ibi=${packet.ibiList}"
+                )
                 // Surfaced even when invalid so a dropout reads as a gap, not a frozen value.
                 _watchHeartRate.value = if (packet.isValid) packet.hr else null
             }
@@ -124,13 +138,86 @@ class SessionRepositoryImpl(
 
             calibrationJob?.cancel()
             stopSessionJobs()
-            ecgBuffer.clear()
+            bufferLock.withLock { ecgBuffer.clear() }
+            // Otherwise the previous run's summary is replayed the instant the new collector
+            // subscribes, ending this calibration before any ECG has arrived.
+            messageDataSource.resetReplayedState()
             calibrationRepository.reset()
             _sensorError.value = null
             _sessionPhase.value = SessionPhase.CALIBRATING
 
-            calibrationJob = scope.launch { runCalibration() }
-            messageDataSource.sendCommand(nodeId, CMD_CALIBRATE)
+            calibrationJob = scope.launch { runPpgCalibration(nodeId) }
+        }
+    }
+
+    /**
+     * Captures a resting PPG window and derives the baseline from it.
+     *
+     * ECG would be the better source, but the Galaxy Watch electrode never closes its circuit
+     * without Samsung Health Monitor configured, so ECG yields a flat trace. PPG needs no
+     * finger contact and is available, at the cost of a lower sampling rate - hence a capture
+     * several times longer than the 30 seconds an ECG baseline needed.
+     *
+     * Reuses the session's own PPG stream rather than a dedicated watch command, so the watch
+     * needs no change.
+     */
+    private suspend fun runPpgCalibration(nodeId: String) {
+        val green = mutableListOf<Int>()
+        val status = mutableListOf<Int>()
+        var firstMs = 0L
+        var lastMs = 0L
+
+        val collector = scope.launch {
+            channelDataSource.getPpgStream().collect { raw ->
+                val packet = WatchJson.ppg(raw) ?: return@collect
+                bufferLock.withLock {
+                    if (firstMs == 0L) firstMs = packet.timestampMs
+                    lastMs = if (packet.endTimestampMs > 0) {
+                        packet.endTimestampMs
+                    } else {
+                        packet.timestampMs
+                    }
+                    green.addAll(packet.green)
+                    status.addAll(packet.greenStatus)
+                }
+            }
+        }
+
+        try {
+            messageDataSource.sendCommand(nodeId, CMD_START)
+            for (remaining in CALIBRATION_SECONDS - 1 downTo 0) {
+                delay(1_000)
+                _calibrationSecondsRemaining.value = remaining
+            }
+            collector.cancelAndJoin()
+            messageDataSource.sendCommand(nodeId, CMD_STOP)
+
+            val samples = bufferLock.withLock { green.toList() }
+            val statuses = bufferLock.withLock { status.toList() }
+            // Derived from real arrival times rather than assumed, so a throttled or delayed
+            // stream does not silently distort every interval.
+            val spanMs = (lastMs - firstMs).coerceAtLeast(1L)
+            val effectiveHz = ((samples.size - 1) * 1000.0 / spanMs).roundToInt()
+                .coerceIn(MIN_PPG_HZ, MAX_PPG_HZ)
+
+            Log.i(
+                TAG,
+                "PPG calibration captured ${samples.size} samples over ${spanMs / 1000}s " +
+                    "(~$effectiveHz Hz)"
+            )
+
+            val ok = calibrationRepository.computeFromPpg(samples, statuses, effectiveHz)
+            _sessionPhase.value = if (ok) SessionPhase.READY else SessionPhase.ERROR
+            if (!ok) {
+                _sensorError.value =
+                    "Could not find a stable pulse. Wear the watch snugly and stay still."
+            }
+        } catch (e: CancellationException) {
+            collector.cancel()
+            throw e
+        } catch (e: Exception) {
+            collector.cancelAndJoin()
+            fail("Calibration failed: ${e.message}")
         }
     }
 
@@ -140,9 +227,14 @@ class SessionRepositoryImpl(
      * phone has the CPU budget for it.
      */
     private suspend fun runCalibration() {
+        leadOffValues.clear()
         val collector = scope.launch {
             channelDataSource.getEcgStream().collect { raw ->
                 WatchJson.ecg(raw)?.let { packet ->
+                    // Recorded so the LEAD_OFF encoding can be verified rather than assumed.
+                    // Our reading of "0 means the finger completes the circuit" came from the
+                    // field name alone and has never been confirmed against hardware.
+                    leadOffValues.add(packet.leadOff)
                     bufferLock.withLock { ecgBuffer.addAll(packet.ecgMv) }
                 }
             }
@@ -177,7 +269,23 @@ class SessionRepositoryImpl(
         }
 
         val waveform = bufferLock.withLock { ecgBuffer.toList() }
-        Log.i(TAG, "Calibration finished: ${waveform.size} ECG samples at ${summary.samplingHz} Hz")
+        // contactLossCount is the watch's own LEAD_OFF tally. A high value means the electrode
+        // circuit was open, which produces a saturated or flat trace containing no ECG at all -
+        // a very different problem from detection failing on a real signal.
+        Log.i(
+            TAG,
+            "Calibration finished: ${waveform.size} ECG samples at ${summary.samplingHz} Hz, " +
+                "contactLossCount=${summary.contactLossCount}"
+        )
+        // If only one distinct value ever appears, the flag is not tracking contact at all and
+        // our interpretation of it is wrong. If it varies, it is real and the circuit is
+        // genuinely opening and closing.
+        Log.i(
+            TAG,
+            "LEAD_OFF values seen: ${leadOffValues.distinct().sorted()} " +
+                "(${leadOffValues.size} packets, " +
+                "${leadOffValues.count { it == 0 }} reported as contact)"
+        )
 
         val ok = calibrationRepository.computeFromEcg(waveform, summary.samplingHz)
         _sessionPhase.value = if (ok) SessionPhase.READY else SessionPhase.ERROR
@@ -359,6 +467,16 @@ class SessionRepositoryImpl(
 
         /** How often the rolling window is re-analysed. */
         const val ANALYSIS_INTERVAL_MS = 1_000L
+
+        /**
+         * Two minutes. Longer than the 30 seconds an ECG baseline needed, because PPG samples
+         * at 25 Hz rather than 500 Hz and is noisier, so more beats are required for RMSSD to
+         * settle.
+         */
+        const val CALIBRATION_SECONDS = 120
+
+        const val MIN_PPG_HZ = 10
+        const val MAX_PPG_HZ = 100
 
         /** Roughly ten seconds of green channel at 25 Hz, for the live waveform. */
         const val WAVEFORM_SAMPLES = 250

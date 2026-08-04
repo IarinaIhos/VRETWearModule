@@ -43,6 +43,7 @@ class RecordingSensorDataSource : SensorDataSource {
     override suspend fun startEcg() { calls += "startEcg" }
     override suspend fun startPpg() { calls += "startPpg" }
     override suspend fun startHr() { calls += "startHr" }
+    override suspend fun flush() { calls += "flush" }
     override suspend fun stopAll() { calls += "stopAll" }
     override fun disconnect() { calls += "disconnect" }
 

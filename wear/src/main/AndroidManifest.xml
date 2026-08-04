@@ -4,8 +4,24 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
+    <!--
+        Sensor permissions per the Samsung Health Sensor SDK guide.
+
+        BODY_SENSORS alone covers every tracker only while targetSdk is 35 or lower. This app
+        targets 36, where the SDK requires a separate permission per sensor family:
+            heart rate -> health.READ_HEART_RATE
+            PPG        -> health.READ_OXYGEN_SATURATION
+            ECG        -> sensormanager.permission.READ_ADDITIONAL_HEALTH_DATA
+        Declaring only BODY_SENSORS at targetSdk 36 yields PERMISSION_ERROR from every tracker,
+        which is exactly what was observed on a Galaxy Watch 4. BODY_SENSORS is kept so the app
+        still works on watches running older platform versions.
+    -->
     <uses-permission android:name="android.permission.BODY_SENSORS" />
     <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" />
+    <uses-permission android:name="android.permission.health.READ_HEART_RATE" />
+    <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" />
+    <uses-permission
+        android:name="com.samsung.android.hardware.sensormanager.permission.READ_ADDITIONAL_HEALTH_DATA" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <!--
         A "health" foreground service needs FOREGROUND_SERVICE_HEALTH plus at least one of a

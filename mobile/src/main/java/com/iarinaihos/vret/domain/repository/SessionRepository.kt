@@ -32,6 +32,9 @@ interface SessionRepository {
     /** Human-readable sensor problems reported by the watch. */
     val sensorError: StateFlow<String?>
 
+    /** Countdown shown while the resting baseline capture is running. */
+    val calibrationSecondsRemaining: StateFlow<Int>
+
     /**
      * Record of the most recently completed session, available as soon as it stops. Storage
      * agnostic - this is the object a database write or an exported report is built from.

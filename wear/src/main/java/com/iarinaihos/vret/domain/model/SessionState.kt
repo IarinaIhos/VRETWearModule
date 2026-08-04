@@ -27,6 +27,14 @@ sealed class SessionState {
 
     data class Error(val message: String) : SessionState()
 
+    /**
+     * Whether sensors are running and the process must survive the screen turning off.
+     * Drives the foreground service, without which the trackers stop delivering once the
+     * watch sleeps.
+     */
+    val needsSensors: Boolean
+        get() = this is Calibrating || this is Active
+
     /** Stable identifier sent to the phone, so the desktop can gate its buttons on it. */
     val wireName: String
         get() = when (this) {

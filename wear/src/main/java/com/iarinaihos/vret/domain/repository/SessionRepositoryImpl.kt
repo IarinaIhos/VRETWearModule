@@ -91,6 +91,8 @@ class SessionRepositoryImpl(
             sensorDataSource.startEcg()
             for (remaining in CALIBRATION_SECONDS - 1 downTo 0) {
                 delay(1_000)
+                // Keeps samples arriving steadily rather than in bursts once the screen sleeps.
+                sensorDataSource.flush()
                 val current = _sessionState.value as? SessionState.Calibrating ?: break
                 setState(current.copy(secondsRemaining = remaining))
             }
@@ -193,6 +195,15 @@ class SessionRepositoryImpl(
         streamJobs += scope.launch {
             sensorDataSource.getHrFlow().collect { channelDataSource.sendHrPacket(nodeId, it) }
         }
+        // The heart rate tracker otherwise withholds inter-beat intervals while the watch
+        // dozes and releases them in bursts of a minute or more. Nothing is lost, but a
+        // therapist reacting to a patient's state cannot wait a minute to see it.
+        streamJobs += scope.launch {
+            while (true) {
+                delay(FLUSH_INTERVAL_MS)
+                sensorDataSource.flush()
+            }
+        }
     }
 
     private suspend fun stopStreaming() {
@@ -232,6 +243,9 @@ class SessionRepositoryImpl(
     private companion object {
         const val TAG = "VRET_WEAR"
         const val CALIBRATION_SECONDS = 30
+
+        /** Short enough that the therapist sees changes promptly, long enough not to churn. */
+        const val FLUSH_INTERVAL_MS = 2_000L
         /** Roughly two seconds of 500 Hz ECG - below this there is nothing to baseline. */
         const val MIN_ECG_SAMPLES = 1_000
     }

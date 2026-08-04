@@ -31,6 +31,9 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
     private var hrTracker: HealthTracker? = null
     private var ecgTracker: HealthTracker? = null
 
+    @Volatile private var ppgKeysLogged = false
+    @Volatile private var hrKeysLogged = false
+
     private val _ppgFlow = MutableSharedFlow<PpgPacket>(extraBufferCapacity = PPG_BUFFER)
     private val _hrFlow = MutableSharedFlow<HrPacket>(extraBufferCapacity = HR_BUFFER)
     private val _ecgFlow = MutableSharedFlow<EcgPacket>(extraBufferCapacity = ECG_BUFFER)
@@ -109,15 +112,29 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
             val service = requireService()
             if (ppgTracker != null) return
             if (ecgTracker != null) fail(SensorError.ConcurrentTracker)
-            if (!supports(HealthTrackerType.PPG_CONTINUOUS)) {
-                fail(SensorError.TrackerUnsupported("PPG_CONTINUOUS"))
-            }
-            // The PpgType set is required; without it the tracker reports no usable channels.
-            ppgTracker = obtainTracker("PPG") {
-                service.getHealthTracker(
-                    HealthTrackerType.PPG_CONTINUOUS,
-                    setOf(PpgType.GREEN, PpgType.IR, PpgType.RED)
-                )
+
+            // PPG_GREEN is a dedicated single-channel tracker whose data is keyed by
+            // PpgGreenSet. It is preferred over PPG_CONTINUOUS + Set<PpgType>, which pairs
+            // with PpgSet - mixing the two yields no error, just a stream of type defaults.
+            // Green is also the only channel HRV needs.
+            val useGreenTracker = supports(HealthTrackerType.PPG_GREEN)
+            Log.i(
+                TAG,
+                "PPG tracker selection: PPG_GREEN supported=$useGreenTracker, " +
+                    "PPG_CONTINUOUS supported=${supports(HealthTrackerType.PPG_CONTINUOUS)}"
+            )
+
+            ppgTracker = when {
+                useGreenTracker -> obtainTracker("PPG_GREEN") {
+                    service.getHealthTracker(HealthTrackerType.PPG_GREEN)
+                }
+                supports(HealthTrackerType.PPG_CONTINUOUS) -> obtainTracker("PPG") {
+                    service.getHealthTracker(
+                        HealthTrackerType.PPG_CONTINUOUS,
+                        setOf(PpgType.GREEN, PpgType.IR, PpgType.RED)
+                    )
+                }
+                else -> fail(SensorError.TrackerUnsupported("PPG"))
             }.withListener("PPG") { emitPpg(it) }
         }
     }
@@ -136,8 +153,19 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         }
     }
 
+    override suspend fun flush() {
+        trackerLock.withLock {
+            listOf(hrTracker, ppgTracker).forEach { tracker ->
+                runCatching { tracker?.flush() }
+                    .onFailure { Log.d(TAG, "flush failed: ${it.message}") }
+            }
+        }
+    }
+
     override suspend fun stopAll() {
         trackerLock.withLock {
+            ppgKeysLogged = false
+            hrKeysLogged = false
             listOf(ppgTracker, hrTracker, ecgTracker).forEach { tracker ->
                 runCatching { tracker?.unsetEventListener() }
                     .onFailure { Log.w(TAG, "unsetEventListener failed: ${it.message}") }
@@ -179,15 +207,33 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
 
     private fun emitPpg(dataPoints: List<DataPoint>) {
         if (dataPoints.isEmpty()) return
+        diagnosePpgKeys(dataPoints.first())
+
         val green = ArrayList<Int>(dataPoints.size)
         val ir = ArrayList<Int>(dataPoints.size)
         val red = ArrayList<Int>(dataPoints.size)
         val greenStatus = ArrayList<Int>(dataPoints.size)
         for (point in dataPoints) {
-            point.valueOrNull(ValueKey.PpgSet.PPG_GREEN)?.let { green.add(it) }
-            point.valueOrNull(ValueKey.PpgSet.PPG_IR)?.let { ir.add(it) }
-            point.valueOrNull(ValueKey.PpgSet.PPG_RED)?.let { red.add(it) }
-            greenStatus.add(point.valueOrNull(ValueKey.PpgSet.GREEN_STATUS) ?: PPG_STATUS_UNKNOWN)
+            // The SDK exposes the green channel under two different key sets depending on how
+            // the tracker was requested. An absent key yields the type default rather than an
+            // error, so reading the wrong one produces a silent stream of zeroes - which is
+            // indistinguishable from a dead sensor unless both are tried.
+            val greenValue = point.valueOrNull(ValueKey.PpgSet.PPG_GREEN)
+                ?.takeIf { it != 0 }
+                ?: point.valueOrNull(ValueKey.PpgGreenSet.PPG_GREEN)
+            greenValue?.let { green.add(it) }
+
+            point.valueOrNull(ValueKey.PpgSet.PPG_IR)
+                ?.takeIf { it != 0 }
+                ?.let { ir.add(it) }
+            point.valueOrNull(ValueKey.PpgSet.PPG_RED)
+                ?.takeIf { it != 0 }
+                ?.let { red.add(it) }
+
+            val status = point.valueOrNull(ValueKey.PpgSet.GREEN_STATUS)
+                ?: point.valueOrNull(ValueKey.PpgGreenSet.STATUS)
+                ?: PPG_STATUS_UNKNOWN
+            greenStatus.add(status)
         }
         if (green.isEmpty()) return
         _ppgFlow.tryEmit(
@@ -205,6 +251,7 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
     private fun emitHr(dataPoints: List<DataPoint>) {
         if (dataPoints.isEmpty()) return
         val point = dataPoints.first()
+        diagnoseHrKeys(point)
         val hr = point.valueOrNull(ValueKey.HeartRateSet.HEART_RATE) ?: return
         val status = point.valueOrNull(ValueKey.HeartRateSet.HEART_RATE_STATUS)
             ?: HrPacket.HR_STATUS_VALID
@@ -228,6 +275,35 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
             override fun onError(error: HealthTracker.TrackerError?) =
                 reportTrackerError(label, error)
         })
+    }
+
+    /**
+     * Reports which key set actually carries values, once per session. An absent key returns
+     * the type default rather than throwing, so without this a wrong key set is
+     * indistinguishable from a sensor that produces nothing.
+     */
+    private fun diagnosePpgKeys(point: DataPoint) {
+        if (ppgKeysLogged) return
+        ppgKeysLogged = true
+        Log.i(
+            TAG,
+            "PPG keys -> PpgSet.PPG_GREEN=${point.valueOrNull(ValueKey.PpgSet.PPG_GREEN)}, " +
+                "PpgGreenSet.PPG_GREEN=${point.valueOrNull(ValueKey.PpgGreenSet.PPG_GREEN)}, " +
+                "PpgSet.GREEN_STATUS=${point.valueOrNull(ValueKey.PpgSet.GREEN_STATUS)}, " +
+                "PpgGreenSet.STATUS=${point.valueOrNull(ValueKey.PpgGreenSet.STATUS)}"
+        )
+    }
+
+    private fun diagnoseHrKeys(point: DataPoint) {
+        if (hrKeysLogged) return
+        hrKeysLogged = true
+        Log.i(
+            TAG,
+            "HR keys -> HEART_RATE=${point.valueOrNull(ValueKey.HeartRateSet.HEART_RATE)}, " +
+                "STATUS=${point.valueOrNull(ValueKey.HeartRateSet.HEART_RATE_STATUS)}, " +
+                "IBI=${point.valueOrNull(ValueKey.HeartRateSet.IBI_LIST)}, " +
+                "timestamp=${point.timestamp}"
+        )
     }
 
     private fun reportTrackerError(label: String, error: HealthTracker.TrackerError?) {

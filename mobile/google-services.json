@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "419927997263",
+    "project_id": "vretmonitoring",
+    "storage_bucket": "vretmonitoring.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:419927997263:android:1a29d7ccff08dc2f83a33a",
+        "android_client_info": {
+          "package_name": "com.iarinaihos.vret"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA95382Bm7KRhUxt2sv_1AlhxDZYHphIpA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

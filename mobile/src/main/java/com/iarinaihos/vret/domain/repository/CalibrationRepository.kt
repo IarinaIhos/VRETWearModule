@@ -20,6 +20,22 @@ interface CalibrationRepository {
      */
     suspend fun computeFromEcg(ecgMv: List<Float>, samplingHz: Int): Boolean
 
+    /**
+     * Derives the baseline from a resting PPG capture instead of ECG.
+     *
+     * Used because the Galaxy Watch ECG electrode never closes its circuit without the
+     * Samsung Health Monitor setup, which makes ECG unavailable in this deployment. PPG is
+     * lower rate and noisier, so the capture is correspondingly longer; everything downstream
+     * consumes RR intervals and is unaffected by which sensor produced them.
+     *
+     * @return false when too few usable beats were recovered.
+     */
+    suspend fun computeFromPpg(
+        green: List<Int>,
+        greenStatus: List<Int>,
+        samplingHz: Int
+    ): Boolean
+
     fun hasValidProfile(): Boolean
 
     fun reset()

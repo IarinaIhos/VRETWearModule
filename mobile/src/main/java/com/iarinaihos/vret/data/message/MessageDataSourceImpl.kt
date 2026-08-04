@@ -62,8 +62,7 @@ class MessageDataSourceImpl(private val context: Context) : MessageDataSource {
         _sensorErrorStream.tryEmit(json)
     }
 
-    /** Lets a new session start from a clean slate rather than replaying the previous one. */
-    fun resetReplayed() {
+    override fun resetReplayedState() {
         _calibrationStream.resetReplayCache()
         _stateStream.resetReplayCache()
     }

@@ -58,6 +58,45 @@ object HrvMetrics {
         return drop.toFloat().coerceIn(0f, 1f)
     }
 
+    /**
+     * Whether a set of intervals can plausibly describe a person at rest.
+     *
+     * Guards against the failure that matters most: if the detector misses beats, the
+     * "intervals" it reports span two real beats, and RMSSD explodes. That produces a baseline
+     * which makes every later reading look like a collapse - a permanent false alarm. A
+     * resting RMSSD above [MAX_RESTING_RMSSD_MS] is not physiology, it is missed beats.
+     */
+    fun isPlausibleRestingBaseline(rrIntervalsMs: List<Int>): Boolean {
+        if (rrIntervalsMs.size < 2) return false
+        val hr = heartRate(rrIntervalsMs)
+        return hr in MIN_RESTING_HR..MAX_RESTING_HR &&
+            rmssd(rrIntervalsMs) <= MAX_RESTING_RMSSD_MS &&
+            sdnn(rrIntervalsMs) <= MAX_RESTING_SDNN_MS
+    }
+
+    /**
+     * Compares the rate implied by the intervals against the rate implied by simply counting
+     * beats over the recording. They agree when detection is sound and diverge sharply when
+     * beats are missed, which no single-metric check catches.
+     *
+     * @return the ratio of counted rate to interval rate; 1.0 is perfect agreement
+     */
+    fun detectionConsistency(beatCount: Int, durationMs: Long, rrIntervalsMs: List<Int>): Double {
+        val intervalHr = heartRate(rrIntervalsMs)
+        if (intervalHr <= 0 || durationMs <= 0L) return 0.0
+        val countedHr = beatCount * 60_000.0 / durationMs
+        return countedHr / intervalHr
+    }
+
+    /** Resting bounds, deliberately generous - this rejects impossibilities, not outliers. */
+    const val MIN_RESTING_HR = 35
+    const val MAX_RESTING_HR = 120
+    const val MAX_RESTING_RMSSD_MS = 200.0
+    const val MAX_RESTING_SDNN_MS = 200.0
+
+    /** How far counted and interval-derived rates may diverge before detection is suspect. */
+    const val MIN_DETECTION_CONSISTENCY = 0.80
+
     private fun successiveDiffs(rrIntervalsMs: List<Int>): List<Double> =
         if (rrIntervalsMs.size < 2) {
             emptyList()

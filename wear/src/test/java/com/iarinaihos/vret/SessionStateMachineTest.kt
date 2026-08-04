@@ -12,7 +12,6 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -71,7 +70,7 @@ class SessionStateMachineTest {
         runCurrent()
 
         advanceTimeBy(31_000)
-        advanceUntilIdle()
+        runCurrent()
 
         assertEquals(SessionState.Ready, f.repository.sessionState.value)
         assertEquals(1_200, f.channel.summary?.sampleCount)
@@ -143,7 +142,7 @@ class SessionStateMachineTest {
         f.sensor.emitEcg(ecgPacket(sampleCount = 50))
         runCurrent()
         advanceTimeBy(31_000)
-        advanceUntilIdle()
+        runCurrent()
 
         assertTrue(f.repository.sessionState.value is SessionState.Error)
         assertTrue(f.channel.summary?.complete == false)
@@ -155,13 +154,13 @@ class SessionStateMachineTest {
         val f = Fixture(this)
 
         f.repository.beginCalibration()
-        advanceUntilIdle()
+        runCurrent()
         advanceTimeBy(31_000)
-        advanceUntilIdle()
+        runCurrent()
 
         f.sensor.calls.clear()
         f.repository.startSession()
-        advanceUntilIdle()
+        runCurrent()
 
         // The SDK returns invalid ECG values if a continuous tracker overlaps it, so the
         // ordering here is the constraint, not an implementation detail.
@@ -177,7 +176,7 @@ class SessionStateMachineTest {
         val f = Fixture(this)
 
         f.repository.startSession()
-        advanceUntilIdle()
+        runCurrent()
 
         f.sensor.emitPpg(
             PpgPacket(
@@ -190,7 +189,7 @@ class SessionStateMachineTest {
             )
         )
         f.sensor.emitHr(HrPacket(timestampMs = 1L, hr = 72, ibiList = listOf(830, 815)))
-        advanceUntilIdle()
+        runCurrent()
 
         assertEquals(1, f.channel.ppgPackets.size)
         assertEquals(1, f.channel.hrPackets.size)
@@ -203,21 +202,21 @@ class SessionStateMachineTest {
         val f = Fixture(this)
 
         f.repository.startSession()
-        advanceUntilIdle()
+        runCurrent()
         assertTrue("Service must run so trackers survive screen off", f.controller.running)
 
         f.repository.pauseSession()
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(SessionState.Paused, f.repository.sessionState.value)
         assertTrue(f.controller.running.not())
 
         f.repository.resumeSession()
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(SessionState.Active, f.repository.sessionState.value)
         assertTrue(f.controller.running)
 
         f.repository.stopSession()
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(SessionState.Stopped, f.repository.sessionState.value)
         assertTrue(f.controller.running.not())
         f.tearDown()
@@ -229,7 +228,7 @@ class SessionStateMachineTest {
         f.channel.setPhoneUnreachable()
 
         f.repository.beginCalibration()
-        advanceUntilIdle()
+        runCurrent()
 
         assertTrue(f.repository.sessionState.value is SessionState.Error)
         f.tearDown()
@@ -241,10 +240,10 @@ class SessionStateMachineTest {
 
         // The node id is only known once something has resolved it.
         f.repository.startSession()
-        advanceUntilIdle()
+        runCurrent()
 
         f.sensor.emitError(SensorError.PermissionDenied)
-        advanceUntilIdle()
+        runCurrent()
 
         assertNotNull(f.channel.errors.firstOrNull { it.first == "PERMISSION_DENIED" })
         f.tearDown()
@@ -255,9 +254,9 @@ class SessionStateMachineTest {
         val f = Fixture(this)
 
         f.repository.startSession()
-        advanceUntilIdle()
+        runCurrent()
         f.repository.pauseSession()
-        advanceUntilIdle()
+        runCurrent()
 
         // The desktop gates its buttons on these, so the names must stay stable.
         assertTrue(f.channel.states.contains("ACTIVE"))

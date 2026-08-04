@@ -14,9 +14,11 @@ class WearForegroundServiceController(
         try {
             context.startForegroundService(intent)
         } catch (e: Exception) {
-            // Throws if the process is not allowed to start a foreground service right now
-            // (for example the app was never brought to the foreground on the watch).
-            Log.e(TAG, "Could not start the sensor foreground service: ${e.message}")
+            // Expected when a command arrives while the app is backgrounded: Android forbids
+            // a background component from starting a foreground service. MainActivity starts
+            // it instead once it becomes visible, so this is a best-effort attempt rather
+            // than the mechanism relied upon.
+            Log.d(TAG, "Deferring foreground service start to the activity: ${e.message}")
         }
     }
 
