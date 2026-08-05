@@ -1,9 +1,13 @@
 package com.iarinaihos.vret.presentation.session
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -14,6 +18,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import com.iarinaihos.vret.presentation.theme.LightBlueSoft
+import com.iarinaihos.vret.presentation.theme.NavyDeep
 
 /**
  * Renders a raw signal trace. Deliberately shows the signal itself rather than a summary
@@ -33,11 +39,17 @@ fun Waveform(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(heightDp.dp),
+            .height(heightDp.dp)
+            .background(color = NavyDeep, shape = PlotShape)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         if (samples.size < 2) {
-            Text(text = emptyLabel, style = MaterialTheme.typography.bodySmall)
+            Text(
+                text = emptyLabel,
+                style = MaterialTheme.typography.bodySmall,
+                color = LightBlueSoft
+            )
             return@Box
         }
 
@@ -45,7 +57,7 @@ fun Waveform(
         val maximum = samples.max()
         val range = (maximum - minimum).takeIf { it > 0f } ?: 1f
 
-        Canvas(modifier = Modifier.fillMaxWidth().height(heightDp.dp)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
             val stepX = size.width / (samples.size - 1)
             val path = Path()
             samples.forEachIndexed { index, value ->
@@ -71,11 +83,19 @@ fun SeriesPlot(
     heightDp: Int = 96
 ) {
     Box(
-        modifier = modifier.fillMaxWidth().height(heightDp.dp),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(heightDp.dp)
+            .background(color = NavyDeep, shape = PlotShape)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         if (values.size < 2) {
-            Text("Not enough beats", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Not enough beats",
+                style = MaterialTheme.typography.bodySmall,
+                color = LightBlueSoft
+            )
             return@Box
         }
 
@@ -83,7 +103,7 @@ fun SeriesPlot(
         val maximum = values.max().toFloat()
         val range = (maximum - minimum).takeIf { it > 0f } ?: 1f
 
-        Canvas(modifier = Modifier.fillMaxWidth().height(heightDp.dp)) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
             val stepX = size.width / (values.size - 1)
             values.forEachIndexed { index, value ->
                 val y = size.height * (1f - (value - minimum) / range)
@@ -96,3 +116,6 @@ fun SeriesPlot(
         }
     }
 }
+
+/** Plots sit in their own recessed panel so the trace reads against a darker ground. */
+private val PlotShape = RoundedCornerShape(14.dp)

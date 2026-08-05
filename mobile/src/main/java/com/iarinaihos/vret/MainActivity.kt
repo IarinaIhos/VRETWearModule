@@ -3,6 +3,7 @@ package com.iarinaihos.vret
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
@@ -19,6 +20,7 @@ import com.iarinaihos.vret.presentation.auth.AuthViewModel
 import com.iarinaihos.vret.presentation.auth.SignInScreen
 import com.iarinaihos.vret.presentation.session.SessionScreen
 import com.iarinaihos.vret.presentation.session.SessionViewModel
+import com.iarinaihos.vret.presentation.theme.VretTheme
 
 class MainActivity : ComponentActivity() {
 
@@ -39,7 +41,7 @@ class MainActivity : ComponentActivity() {
         val authViewModel = provider[AuthViewModel::class.java]
 
         setContent {
-            MaterialTheme {
+            VretTheme {
                 val authState by authViewModel.authState.collectAsStateWithLifecycle()
                 val isBusy by authViewModel.isBusy.collectAsStateWithLifecycle()
 
@@ -47,10 +49,12 @@ class MainActivity : ComponentActivity() {
                     // The restored session arrives asynchronously; showing the sign-in form
                     // first would make a signed-in device look signed out on every launch.
                     is AuthState.Unknown -> Box(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.background),
                         contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator()
+                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                     }
 
                     is AuthState.SignedOut -> SignInScreen(

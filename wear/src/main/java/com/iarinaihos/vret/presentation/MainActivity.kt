@@ -14,8 +14,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import androidx.wear.compose.material.MaterialTheme
 import com.iarinaihos.vret.WearAppContainer
+import com.iarinaihos.vret.presentation.theme.VretWearTheme
 import com.iarinaihos.vret.service.SensorForegroundService
 import kotlinx.coroutines.launch
 
@@ -56,7 +56,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            MaterialTheme {
+            VretWearTheme {
                 SessionScreen(viewModel)
             }
         }

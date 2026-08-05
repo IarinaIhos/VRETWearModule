@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.VRETSystem" parent="android:Theme.DeviceDefault" />
+    <!-- The Compose palette is fixed rather than following the system setting, so night
+         matches day. -->
+    <style name="Theme.VRETSystem" parent="android:Theme.DeviceDefault">
+        <item name="android:windowBackground">@color/navy_deep</item>
+        <item name="android:statusBarColor">@color/navy_deep</item>
+        <item name="android:navigationBarColor">@color/navy_deep</item>
+    </style>
 </resources>

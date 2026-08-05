@@ -958,13 +958,12 @@ allow ECG to be reintroduced safely on provisioned hardware.
 Both apps track the session through the same set of stages, and the phone keeps the watch in
 step by sending commands.
 
-There's a distinct "ready" stage between calibrating and running. That's not decoration — the
-watch physically cannot run the ECG sensor and the continuous sensors at the same time, so
-calibration has to be completely finished and shut down before a session can begin. Making that
-a real stage in the code means the mistake can't be made.
+There's a distinct "ready" stage between calibrating and running. It's where the therapist looks
+at the baseline and decides whether to go ahead — and the app simply refuses to start a session
+without one, so it can't be skipped by accident.
 
-While calibrating, the watch shows a countdown *and* whether the patient's finger is actually
-touching the crown properly — read from the sensor itself, not just assumed.
+While calibrating, the watch shows a countdown of how much longer the patient needs to sit
+still.
 
 ---
 

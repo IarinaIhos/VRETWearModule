@@ -2,4 +2,6 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+    <!-- Mirrors NavyDeep in the Compose theme; keeps launch from flashing white. -->
+    <color name="navy_deep">#FF071A33</color>
 </resources>

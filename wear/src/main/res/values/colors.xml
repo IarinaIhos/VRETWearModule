@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Mirrors NavyDeep in the Compose theme; keeps launch from flashing black. -->
+    <color name="navy_deep">#FF071A33</color>
+</resources>
