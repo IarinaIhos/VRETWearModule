@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "exactOptionalPropertyTypes": true,
+
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+
+    "baseUrl": ".",
+    "paths": {
+      "@domain/*": ["src/renderer/src/domain/*"],
+      "@application/*": ["src/renderer/src/application/*"],
+      "@infrastructure/*": ["src/renderer/src/infrastructure/*"],
+      "@presentation/*": ["src/renderer/src/presentation/*"]
+    }
+  },
+  "include": ["src", "electron.vite.config.ts", "eslint.config.js"]
+}

@@ -1,0 +1,54 @@
+import type { Alert, BiometricSample, Waveform } from './biometrics'
+import type { SessionStatus } from './session'
+
+/**
+ * The current state of a running session, as carried on the live channel.
+ *
+ * Every field here is **overwritten** rather than appended. If the waveform accumulated, a
+ * therapist opening the console fifteen minutes into a session would download every sample
+ * recorded so far before seeing anything; because these are fixed-size, bandwidth is constant
+ * regardless of session length and a late arrival syncs instantly.
+ *
+ * The consequence to design around: this has no history. A console that joins mid-session sees
+ * the present immediately and an empty graph. History is a separate concern, served from the
+ * durable record.
+ */
+export interface LiveSnapshot {
+  readonly status: SessionStatus | null
+  readonly watchState: string | null
+  readonly sample: BiometricSample | null
+  readonly waveform: Waveform | null
+  readonly lastAlert: Alert | null
+  readonly sensorError: string | null
+  readonly updatedAtMs: number | null
+}
+
+export const EMPTY_LIVE_SNAPSHOT: LiveSnapshot = {
+  status: null,
+  watchState: null,
+  sample: null,
+  waveform: null,
+  lastAlert: null,
+  sensorError: null,
+  updatedAtMs: null
+}
+
+/**
+ * Live metrics accumulated by the console for charting.
+ *
+ * Because the channel is overwritten, the only way to plot a trend live is to keep the ticks as
+ * they arrive. Bounded so a long session cannot grow without limit.
+ */
+export const LIVE_TREND_CAPACITY = 1_800
+
+export function appendToTrend(
+  trend: readonly BiometricSample[],
+  sample: BiometricSample
+): readonly BiometricSample[] {
+  const last = trend[trend.length - 1]
+  // The channel republishes on every field change, not only on a new reading.
+  if (last !== undefined && last.timestampMs === sample.timestampMs) return trend
+
+  const next = [...trend, sample]
+  return next.length > LIVE_TREND_CAPACITY ? next.slice(next.length - LIVE_TREND_CAPACITY) : next
+}

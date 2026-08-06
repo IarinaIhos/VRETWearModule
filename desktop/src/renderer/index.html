@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VRET — Therapist Console</title>
+    <!--
+      Content Security Policy for the renderer. connect-src has to allow Firebase's REST and
+      WebSocket endpoints; everything else stays closed. No remote scripts, ever.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="
+        default-src 'self';
+        script-src 'self';
+        style-src 'self' 'unsafe-inline';
+        img-src 'self' data: blob:;
+        font-src 'self' data:;
+        connect-src 'self'
+          https://*.googleapis.com
+          https://*.firebaseio.com
+          wss://*.firebaseio.com
+          https://*.firebasedatabase.app
+          wss://*.firebasedatabase.app
+          https://securetoken.googleapis.com
+          https://identitytoolkit.googleapis.com;
+        frame-src 'none';
+        object-src 'none';
+        base-uri 'none';
+      "
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

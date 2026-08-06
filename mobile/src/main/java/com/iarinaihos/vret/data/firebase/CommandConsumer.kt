@@ -21,6 +21,11 @@ import kotlinx.coroutines.launch
  *
  * That status field is also what makes commands idempotent: a phone restarting mid-command can
  * see what it already acknowledged instead of replaying it.
+ *
+ * Commands carry a `target`, because this node has more than one consumer: the phone drives the
+ * watch, and the VR application will take intensity changes from the same place. Without it a
+ * consumer would acknowledge work it never did - the phone reporting `completed` for a command
+ * only Unity can carry out is worse than not answering at all, because the desktop believes it.
  */
 class CommandConsumer(
     private val sessionRepository: SessionRepository,
@@ -71,13 +76,28 @@ class CommandConsumer(
         if (status != null && status != STATUS_PENDING) return
 
         val type = snapshot.child("type").getValue(String::class.java) ?: return
+        val target = snapshot.child("target").getValue(String::class.java)
+        val command = PhoneCommand.parse(type)
+
+        // Addressed to another component. Silence is correct here: acknowledging would claim
+        // work this device cannot do.
+        if (target != null && !target.equals(TARGET_PHONE, ignoreCase = true)) return
+
+        // Untargeted and not one of ours. Left alone rather than failed, because a command
+        // without a target was not addressed to this device to begin with.
+        if (command == null && target == null) return
+
         val reference = snapshot.ref
 
         scope.launch {
             reference.child("status").setValue(STATUS_ACKNOWLEDGED)
             reference.child("acknowledgedAt").setValue(ServerValue.TIMESTAMP)
 
-            val outcome = runCatching { execute(type) }
+            // Explicitly addressed to this device but unrecognised: that is a real failure and
+            // the desktop should be told, not left waiting.
+            val outcome = runCatching {
+                execute(requireNotNull(command) { "Unknown command type: $type" })
+            }
 
             if (outcome.isSuccess) {
                 reference.child("status").setValue(STATUS_COMPLETED)
@@ -93,27 +113,33 @@ class CommandConsumer(
         }
     }
 
-    private suspend fun execute(type: String) {
-        when (type.uppercase()) {
-            "CALIBRATE" -> sessionRepository.beginCalibration()
-            "START" -> sessionRepository.startSession()
-            "PAUSE" -> sessionRepository.pauseSession()
-            "RESUME" -> sessionRepository.resumeSession()
-            "STOP" -> sessionRepository.stopSession()
+    private suspend fun execute(command: PhoneCommand) {
+        when (command) {
+            PhoneCommand.CALIBRATE -> sessionRepository.beginCalibration()
+            PhoneCommand.START -> sessionRepository.startSession()
+            PhoneCommand.PAUSE -> sessionRepository.pauseSession()
+            PhoneCommand.RESUME -> sessionRepository.resumeSession()
+            PhoneCommand.STOP -> sessionRepository.stopSession()
+        }
+    }
 
-            // Intensity is Unity's concern. Unity subscribes to this same node through Firebase
-            // rather than talking to the desktop directly, so the phone acknowledges the command
-            // as delivered without acting on it - it is not the addressee.
-            "DECREASE_INTENSITY", "INCREASE_INTENSITY" ->
-                Log.i(TAG, "Intensity command $type is for Unity; relayed only")
+    /**
+     * The commands this device owns. Intensity changes are deliberately absent: they belong to
+     * the VR application, which reads the same node with `target: "VR"`.
+     */
+    private enum class PhoneCommand {
+        CALIBRATE, START, PAUSE, RESUME, STOP;
 
-            else -> throw IllegalArgumentException("Unknown command type: $type")
+        companion object {
+            fun parse(raw: String): PhoneCommand? =
+                entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
         }
     }
 
     private companion object {
         const val TAG = "VRET"
         const val COMMANDS = "commands"
+        const val TARGET_PHONE = "PHONE"
         const val STATUS_PENDING = "pending"
         const val STATUS_ACKNOWLEDGED = "acknowledged"
         const val STATUS_COMPLETED = "completed"

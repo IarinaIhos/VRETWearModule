@@ -145,8 +145,16 @@ comes from the RTDB channel in §4. Firestore is the record; RTDB is the live vi
 | `patients` | `therapistId ASC, status ASC, patientCode ASC` | Filtered patient list |
 | `sessions` | `patientId ASC, startedAt DESC` | "This patient's session history" |
 | `sessions` | `therapistId ASC, startedAt DESC` | "My recent sessions across patients" |
+| `sessions` | `patientId ASC, therapistId ASC, startedAt DESC` | The same history, read by a client |
 
-All four are created. Note that field names here are load-bearing in a way that fails quietly:
+That last index exists because **security rules are not filters**. Firestore evaluates a rule
+against a query without running it, and refuses any query it cannot prove will return only
+readable documents. A query filtering on `patientId` alone is rejected outright with
+`permission-denied` — not filtered down — because nothing in it guarantees the results belong
+to the caller. Constraining on `therapistId` as well makes the query provably safe, and is the
+reason that field is denormalised onto sessions at all.
+
+All five are created. Note that field names here are load-bearing in a way that fails quietly:
 Firestore treats a misspelled field as absent rather than erroring, so a mismatch surfaces as a
 permission denial or an empty result set, never as a schema complaint.
 
@@ -181,7 +189,8 @@ live/{sessionId}
     lastAlert     : { t, metric, value, baseline, level, actions[] }
     updatedAt     : serverTimestamp
 
-commands/{sessionId}/{pushId}                                 ← desktop → phone
+commands/{sessionId}/{pushId}                                 ← desktop → phone | VR
+    target    : PHONE | VR                                    ← which consumer owns it
     type      : PAUSE | RESUME | STOP | DECREASE_INTENSITY | INCREASE_INTENSITY
     issuedAt, issuedBy, consumedAt
 
@@ -484,13 +493,24 @@ explicit state so the desktop can distinguish "not delivered" from "delivered bu
 
 ```
 commands/{sessionId}/{commandId}
-    type        : CALIBRATE | START | PAUSE | RESUME | STOP
-                | DECREASE_INTENSITY | INCREASE_INTENSITY
+    target      : PHONE | VR
+    type        : CALIBRATE | START | PAUSE | RESUME | STOP      ← PHONE
+                | DECREASE_INTENSITY | INCREASE_INTENSITY        ← VR
     issuedAt, issuedBy
     status      : pending | acknowledged | completed | failed
     acknowledgedAt, completedAt
     error       : string | null
 ```
+
+`target` exists because **this node has more than one consumer**. The phone drives the watch;
+the VR application takes intensity changes from the same place. Each consumer acts only on
+commands addressed to it and stays silent on the rest.
+
+Without it, a consumer would acknowledge work it never performed — the phone reporting
+`completed` for a command only Unity can carry out is worse than not answering, because the
+desktop has no way to know it is being told something untrue. A command explicitly targeted at
+a device but carrying an unrecognised type **is** failed, so a genuine mistake surfaces rather
+than hanging in `pending`.
 
 Flow: desktop writes `pending` → phone acknowledges on receipt → phone reports `completed` or
 `failed` with a reason. The desktop shows the command as in-flight, and if no acknowledgement

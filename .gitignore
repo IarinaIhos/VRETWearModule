@@ -13,3 +13,11 @@
 .externalNativeBuild
 .cxx
 local.properties
+
+# Desktop (Electron)
+node_modules/
+desktop/out/
+desktop/dist/
+desktop/release/
+# Firebase web config is per-developer and not committed; see desktop/.env.example
+desktop/.env.local

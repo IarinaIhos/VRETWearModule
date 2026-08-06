@@ -258,7 +258,11 @@ class SessionRecordRepository(
         "anxietyIndex" to anxietyIndex,
         "alertLevel" to alertLevel.name,
         "quality" to signalQuality,
-        "beats" to beatCount
+        "beats" to beatCount,
+        // Stored rather than left to be recomputed downstream. The reliability threshold is a
+        // clinical judgement; a reader that evaluated it again would be a second implementation
+        // free to disagree with this one about the same recording.
+        "reliable" to isReliable
     )
 
     private fun SessionPhase.toRecordStatus(): String = when (this) {
