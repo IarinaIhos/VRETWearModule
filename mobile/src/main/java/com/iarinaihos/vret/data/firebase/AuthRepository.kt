@@ -1,6 +1,7 @@
 package com.iarinaihos.vret.data.firebase
 
 import android.util.Log
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.SetOptions
 import com.iarinaihos.vret.domain.model.AuthState
@@ -13,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.util.Date
 
 /**
  * Therapist authentication and profile bootstrap.
@@ -61,13 +63,17 @@ class AuthRepository(
     /**
      * Creates `therapists/{uid}` on first sign-in and refreshes `lastSeenAt` thereafter.
      * Merged rather than overwritten so a profile edited elsewhere is not clobbered.
+     *
+     * Times are stored as Firestore [Timestamp], matching every other document in the schema.
+     * The domain model keeps epoch millis so it stays free of any storage type - this mapper is
+     * the only place the two representations meet.
      */
     private suspend fun loadOrCreateProfile(user: FirebaseUser): Therapist {
         val document = FirebaseModule.firestore.collection(COLLECTION).document(user.uid)
         val now = System.currentTimeMillis()
 
         val existing = runCatching { document.get().await() }.getOrNull()
-        val createdAt = existing?.getLong("createdAtMs") ?: now
+        val createdAt = existing?.getTimestamp("createdAt")?.toDate()?.time ?: now
 
         val therapist = Therapist(
             id = user.uid,
@@ -86,8 +92,8 @@ class AuthRepository(
                     "email" to therapist.email,
                     "displayName" to therapist.displayName,
                     "organisation" to therapist.organisation,
-                    "createdAtMs" to therapist.createdAtMs,
-                    "lastSeenAtMs" to therapist.lastSeenAtMs
+                    "createdAt" to Timestamp(Date(therapist.createdAtMs)),
+                    "lastSeenAt" to Timestamp(Date(therapist.lastSeenAtMs))
                 ),
                 SetOptions.merge()
             ).await()

@@ -4,7 +4,10 @@ Companion to [ARCHITECTURE.md](ARCHITECTURE.md), which covers signal acquisition
 processing. This document covers **persistence, ownership, real-time communication with the
 desktop application, and the plan to build it**.
 
-Status: **design — nothing in this document is implemented yet.**
+Status: **phases 1–4b implemented and verified end to end on hardware** (2026-08-06) — sign-in,
+session binding, calibration baseline, the live channel, sample chunking, the summary, cleanup
+on stop, and headless operation. Phases 5–8 (rules tests, the transfer function, the desktop
+application, Unity) remain design. Section 11 records the per-phase state.
 
 ---
 
@@ -53,7 +56,12 @@ safe for it to hold write access to the clinical record.
 ```
 therapists/{therapistId}          ← document id IS the Firebase Auth uid
     displayName, email, organisation, createdAt, lastSeenAt
+    activeSessionId : string      ← the session this therapist's phone is bound to
 ```
+
+`activeSessionId` is how a phone is pointed at a session without anyone touching it: the phone
+watches this one field and binds to whatever it names. Times are stored as Firestore
+`Timestamp`, not epoch millis, consistently across every collection.
 
 Using the Auth uid as the document id means rules can compare `request.auth.uid` directly with
 no lookup.
@@ -64,7 +72,8 @@ no lookup.
 
 ```
 therapists/{therapistId}
-    displayName, email, organisation, createdAt
+    displayName, email, organisation, createdAt, lastSeenAt
+    activeSessionId      : string          ← the session this therapist's phone follows
 
 patients/{patientId}                       ← TOP-LEVEL, independent instance
     therapistId          : string          ← current owner; the transfer field
@@ -88,6 +97,7 @@ sessions/{sessionId}                       ← TOP-LEVEL
     status               : created | calibrating | ready | active | paused | stopped | aborted
     createdAt, startedAt, endedAt
     baseline             : { rmssd, meanRr, pnn50, sdnn, hr, beatCount, samplingHz, capturedAt }
+                           ↑ derived from resting PPG, not ECG — see the note in §3.4
     summary              : { … SessionSummary … }        ← written once on stop
     device               : { watchModel, phoneModel, appVersion }
 
@@ -136,6 +146,24 @@ comes from the RTDB channel in §4. Firestore is the record; RTDB is the live vi
 | `sessions` | `patientId ASC, startedAt DESC` | "This patient's session history" |
 | `sessions` | `therapistId ASC, startedAt DESC` | "My recent sessions across patients" |
 
+All four are created. Note that field names here are load-bearing in a way that fails quietly:
+Firestore treats a misspelled field as absent rather than erroring, so a mismatch surfaces as a
+permission denial or an empty result set, never as a schema complaint.
+
+`startedAt` is stamped **once**, on the first transition into ACTIVE. Re-stamping it when a
+paused session resumes would reorder that session in every history query above.
+
+### 3.4 The baseline comes from PPG, not ECG
+
+The design called for a 30 second ECG capture. In this deployment that is unavailable: the
+Galaxy Watch ECG electrode never closes its circuit without the Samsung Health Monitor setup,
+so the baseline is derived from a longer **resting PPG** capture instead.
+
+Nothing downstream changes. Every consumer works from RR intervals and is indifferent to which
+sensor produced them — which is precisely why `baseline.samplingHz` is recorded, as it is the
+only place the difference remains visible. The trade is a noisier, lower-rate source, so the
+capture runs longer and a restless one must be redone rather than accepted.
+
 ---
 
 ## 4. Realtime Database — the live channel
@@ -183,7 +211,7 @@ History is a separate concern, served from Firestore chunks.
 | PPG waveform | 25 Hz (~5 batches/s) | **batched, 1 write/s**, last ~10 s | 5 writes/s is needlessly chatty |
 | Alerts | sporadic | overwrite `lastAlert` **and** append to Firestore | Live cue plus durable record |
 | Phase changes | sporadic | overwrite `status` | Trivial |
-| Calibration ECG | 500 Hz | **never live** — Firestore/Storage at end | 15,000 floats is bulk, not a stream |
+| Calibration capture | high rate | **never live** — Firestore/Storage at end | Thousands of samples is bulk, not a stream |
 
 Expected latency is 50–200 ms: appropriate for a human-in-the-loop display, and explicitly
 **not** suitable for closed-loop control. The therapist is the control loop.
@@ -285,6 +313,17 @@ service cloud.firestore {
              == request.auth.uid;
       }
     }
+
+    // Device provisioning (§8.1). Omitting this block does not fail loudly — an unmatched
+    // path is simply denied, so the phone's binding writes are rejected with no clue why.
+    match /devices/{deviceId} {
+      allow read:   if signedIn() && resource.data.therapistId == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.therapistId == request.auth.uid;
+      allow update: if signedIn()
+                    && resource.data.therapistId == request.auth.uid
+                    && request.resource.data.therapistId == resource.data.therapistId;
+      allow delete: if false;
+    }
   }
 }
 ```
@@ -314,10 +353,19 @@ deletable from a client** — erasure is a deliberate, audited operation, not an
         ".read":  "root.child('sessionIndex').child($sessionId).child('therapistId').val() === auth.uid",
         ".write": "root.child('sessionIndex').child($sessionId).child('therapistId').val() === auth.uid"
       }
+    },
+    "presence": {
+      "$deviceId": {
+        ".read":  "auth != null && data.child('therapistId').val() === auth.uid",
+        ".write": "auth != null && newData.child('therapistId').val() === auth.uid"
+      }
     }
   }
 }
 ```
+
+Both rule sets are published. As with Firestore, an unmatched RTDB path is denied rather than
+open — which is the right default, but means a missing block presents as a broken client.
 
 ---
 
@@ -332,9 +380,9 @@ create session      ──▶  sessions/{id} status=created
 set active session  ──▶  therapists/{tid}.activeSessionId ──▶ phone binds to session
 
 press "Calibrate"   ──▶  commands/{id} CALIBRATE      ──▶ consumes   ──▶ /cmd CALIBRATE
-                                                                          30 s ECG capture
-                                                          receives   ◀── /ecg + /calibration
-                                                          R-peak detection
+                                                                          resting capture (§3.4)
+                                                          receives   ◀── /ppg + /calibration
+                                                          beat detection
                          sessions/{id}.baseline       ◀── writes baseline
                          live/{id}/status=ready       ◀──
 baseline + charts   ◀──
@@ -408,12 +456,21 @@ nothing happen and have no idea why. Presence is therefore explicit, using RTDB'
 
 ```
 presence/{deviceId}
+    therapistId   : string               ← written first; the RTDB rule authorises against it
     online        : true                 ← set on connect
     lastSeenAt    : serverTimestamp
     watchReachable: true | false         ← from CapabilityClient discovery
     watchState    : "IDLE" | "ACTIVE" | …
     sensorError   : string | null
 ```
+
+`therapistId` is not optional and must be written **before** anything else on the node: RTDB
+rules have nothing else to authorise this path against, so a presence node without it is
+unwritable even by its own owner. Writing it first also lets the later `onDisconnect()` write —
+which touches only `online` and `lastSeenAt` — still satisfy the rule by inheriting it.
+
+`watchReachable` is polled every 30 seconds rather than pushed, because the Data Layer offers
+no "watch went away" callback.
 
 `onDisconnect()` sets `online: false` even if the phone loses power or crashes, because the
 server performs the write. The desktop **disables the session controls and shows why** whenever
@@ -453,8 +510,32 @@ An unattended Android app in the background *will* be suspended or killed. Three
 | Survive a reboot | `BOOT_COMPLETED` receiver that restarts the service and re-binds |
 | Survive Doze and OEM battery management | Request battery-optimisation exemption at deployment; document per-vendor settings, which are notoriously aggressive |
 
-> This is new work. The phone currently has no foreground service — it was implicitly kept alive
-> by the therapist having its UI open. That assumption disappears with this change.
+Implemented, with two platform constraints found on hardware rather than in documentation:
+
+**A `connectedDevice` service will not start without a prerequisite permission.** Android 14
+requires one of a fixed list alongside `FOREGROUND_SERVICE_CONNECTED_DEVICE`. The app declares
+`CHANGE_NETWORK_STATE`, a normal permission needing no runtime grant — unlike the `BLUETOOTH_*`
+alternatives, which would add a prompt for a capability this app never otherwise uses. Without
+it `startForeground` throws `SecurityException`, and because the service is started early in
+`MainActivity.onCreate` the whole launch dies with it, presenting as "app keeps stopping" with
+no visible error.
+
+`connectedDevice` is also the right type for a second reason: Android 15 blocks several types,
+`dataSync` among them, from starting at `BOOT_COMPLETED` — exactly when an unattended phone
+must come back on its own.
+
+**`BOOT_COMPLETED` does not arrive until the device is first unlocked.** `LOCKED_BOOT_COMPLETED`
+reaches only `directBootAware` components, and marking the receiver so would not help: Firebase
+Auth's persisted session lives in credential-encrypted storage that does not exist until unlock,
+so the relay could not authenticate before then regardless.
+
+This is a real limit, not a defect. **A clinic phone that reboots overnight stays offline until
+someone unlocks it.** That belongs in the deployment notes, and is consistent with §8.5 — the
+obligation is to state precisely which faults need a person present, not to pretend otherwise.
+
+The relay service also **owns the sync coordinator**. Starting it from the UI layer would tie
+the only writer of biometric data to an Activity's lifetime, which is the assumption this whole
+section exists to remove.
 
 ### 8.5 Error recovery without physical access
 
@@ -530,28 +611,30 @@ going live.
 Ordered so each phase is independently testable, and so nothing depends on the desktop app
 existing.
 
-### Phase 1 — Firebase project and authentication
+### Phase 1 — Firebase project and authentication ✅ done
 - Create the project; **select an EU region**; enable Auth, Firestore, RTDB
 - `google-services.json` into `mobile/`; Firebase BOM and dependencies
 - Therapist sign-in on the phone; create the `therapists/{uid}` document on first run
 - Enable offline persistence for both SDKs
 - **Verifiable by:** signing in on the phone emulator and seeing the therapist document appear
 
-### Phase 2 — Firestore data layer
+### Phase 2 — Firestore data layer ⚠️ partly done
 - Kotlin models plus mappers to and from the existing domain types
-- `PatientRepository` (create, list, update, archive)
-- `SessionRepository` (create, update status, write baseline and summary)
-- Composite indexes from §3.3
-- **Verifiable by:** unit tests against the Firestore emulator, no real project needed
+- `PatientRepository` — **read-only so far** (list by therapist). The phone never creates or
+  edits patients; create/update/archive belong to the desktop
+- `SessionRecordRepository` (create, update status, chunk samples, write baseline and summary)
+- Composite indexes from §3.3 — created
+- **Outstanding:** unit tests against the Firestore emulator. Verification so far has been
+  against the live project on hardware, which proves it works but not that it stays working
 
-### Phase 3 — Session binding and record writing
+### Phase 3 — Session binding and record writing ✅ done
 - Phone binds to `therapists/{uid}.activeSessionId`
 - Write baseline on calibration completion
 - Batch samples into 30-second chunks; append alerts
 - Write `SessionSummary` on stop *(already built and storage-agnostic — this is a mapper)*
 - **Verifiable by:** running the existing `-PsimulatedWatch=true` build and inspecting Firestore
 
-### Phase 4 — RTDB live publisher and command consumer
+### Phase 4 — RTDB live publisher and command consumer ✅ done
 - `LiveSessionPublisher` subscribing to the flows the pipeline already exposes
   (`latestSample`, `ppgWaveform`, `getAlerts()`, `sessionPhase`)
 - Overwrite `live/{id}/sample` and `waveform` at 1 Hz; downsample the waveform for transport
@@ -560,7 +643,7 @@ existing.
   `pending → acknowledged → completed | failed` (§8.3)
 - **Verifiable by:** the simulated watch driving live nodes, watched in the Firebase console
 
-### Phase 4b — Headless phone operation
+### Phase 4b — Headless phone operation ✅ done
 Required because the therapist never touches the phone (§8). Not optional, and easy to
 underestimate.
 - Phone foreground service (`connectedDevice`) so the relay is not suspended or killed
@@ -572,8 +655,9 @@ underestimate.
 - **Verifiable by:** killing the phone app and confirming the desktop shows it offline within
   seconds; rebooting the emulator and confirming it re-binds unaided
 
-### Phase 5 — Security rules and tests
-- Rules from §6 for both databases
+### Phase 5 — Security rules and tests ⚠️ rules published, tests outstanding
+- Rules from §6 for both databases — **published**, and spot-checked in the Rules Playground:
+  an owner can read their patient, a non-owner cannot, and no client can rewrite `therapistId`
 - Rules unit tests: a therapist cannot read another's patients; no client can change
   `therapistId`; no client can delete
 - **Verifiable by:** `@firebase/rules-unit-testing` in the emulator suite
@@ -598,6 +682,18 @@ underestimate.
 Phases 1–4 give a phone that publishes everything a desktop would need, verifiable in the
 Firebase console before any desktop code exists. Phase 5 should not be deferred — writing rules
 after the fact tends to mean loosening them to fit code that was written without them.
+
+**That position held.** Phases 1–4b are done and were verified end to end on hardware — a real
+watch, a real phone, and the Firebase console as the only observer. The rules were written and
+published before the code that depends on them, and nothing had to be loosened to make the
+client work.
+
+What the desktop can now rely on existing: `sessions` documents with baseline and summary,
+`sampleChunks` for history, `alerts`, `events`, the `live/{sessionId}` channel at 1 Hz,
+`commands/{sessionId}` with acknowledgement states, and `presence/{deviceId}`.
+
+The honest gap is automated tests. Everything has been verified by observation, once. Phase 5's
+emulator suite and Phase 2's unit tests are what turn that into something that stays true.
 
 ---
 

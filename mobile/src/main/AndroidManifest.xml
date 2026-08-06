@@ -4,6 +4,22 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- The phone runs unattended as a watch-to-cloud relay, so it must survive backgrounding,
+         screen-off, reboots and OEM battery management. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Android 14 requires a prerequisite permission before a connectedDevice foreground
+         service may start; without one startForeground throws and the process dies on launch.
+         CHANGE_NETWORK_STATE qualifies and is a normal permission, so it needs no runtime
+         grant - unlike the BLUETOOTH_* alternatives, which would add a prompt for a capability
+         this app does not otherwise use. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission
+        android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS"
+        tools:ignore="BatteryLife" />
+
     <application
         android:name=".VretApplication"
         android:allowBackup="true"
@@ -23,6 +39,22 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- connectedDevice rather than dataSync: it describes what this is, and it is one of
+             the few types Android 15 still allows to be started from BOOT_COMPLETED. -->
+        <service
+            android:name=".service.RelayForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
+        <receiver
+            android:name=".service.BootReceiver"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
         <service
             android:name=".service.WatchMessageListenerService"
             android:exported="true">

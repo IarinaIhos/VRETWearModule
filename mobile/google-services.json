@@ -1,6 +1,7 @@
 {
   "project_info": {
     "project_number": "419927997263",
+    "firebase_url": "https://vretmonitoring-default-rtdb.europe-west1.firebasedatabase.app",
     "project_id": "vretmonitoring",
     "storage_bucket": "vretmonitoring.firebasestorage.app"
   },

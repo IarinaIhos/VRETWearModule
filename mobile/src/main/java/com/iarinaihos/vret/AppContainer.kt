@@ -4,6 +4,11 @@ import android.content.Context
 import android.util.Log
 import com.iarinaihos.vret.data.channel.MobileChannelDataSourceImpl
 import com.iarinaihos.vret.data.firebase.AuthRepository
+import com.iarinaihos.vret.data.firebase.LiveSessionPublisher
+import com.iarinaihos.vret.data.firebase.PatientRepository
+import com.iarinaihos.vret.data.firebase.PresencePublisher
+import com.iarinaihos.vret.data.firebase.SessionRecordRepository
+import com.iarinaihos.vret.data.firebase.SessionSyncCoordinator
 import com.iarinaihos.vret.data.message.MessageDataSource
 import com.iarinaihos.vret.data.message.MessageDataSourceImpl
 import com.iarinaihos.vret.data.simulation.SimulatedWatch
@@ -18,9 +23,43 @@ object AppContainer {
     private var channelDataSource: MobileChannelDataSourceImpl? = null
     private var calibrationRepository: CalibrationRepositoryImpl? = null
     private var sessionRepository: SessionRepositoryImpl? = null
+    private var patientRepository: PatientRepository? = null
+    private var sessionRecordRepository: SessionRecordRepository? = null
+    private var livePublisher: LiveSessionPublisher? = null
+    private var presencePublisher: PresencePublisher? = null
+    private var sessionSync: SessionSyncCoordinator? = null
 
     fun getAuthRepository(): AuthRepository =
         authRepository ?: AuthRepository().also { authRepository = it }
+
+    fun getPatientRepository(): PatientRepository =
+        patientRepository ?: PatientRepository().also { patientRepository = it }
+
+    fun getSessionRecordRepository(): SessionRecordRepository =
+        sessionRecordRepository ?: SessionRecordRepository().also {
+            sessionRecordRepository = it
+        }
+
+    fun getLivePublisher(): LiveSessionPublisher =
+        livePublisher ?: LiveSessionPublisher().also { livePublisher = it }
+
+    fun getPresencePublisher(context: Context): PresencePublisher =
+        presencePublisher ?: PresencePublisher(context.applicationContext).also {
+            presencePublisher = it
+        }
+
+    /**
+     * The one component that knows both the pipeline and the database. Single instance: two
+     * would double every write and race each other on the sample chunk buffer.
+     */
+    fun getSessionSync(context: Context): SessionSyncCoordinator =
+        sessionSync ?: SessionSyncCoordinator(
+            sessionRepository = getSessionRepository(context),
+            calibrationRepository = getCalibrationRepository(),
+            record = getSessionRecordRepository(),
+            live = getLivePublisher(),
+            presence = getPresencePublisher(context)
+        ).also { sessionSync = it }
 
     /** The real transport, used by the listener services regardless of simulation. */
     fun getMessageDataSource(context: Context): MessageDataSourceImpl =
