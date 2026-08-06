@@ -46,6 +46,18 @@ class LiveSessionPublisher {
         }.onFailure { Log.e(TAG, "sessionIndex write failed: ${it.message}") }
     }
 
+    /**
+     * Keeps `sessionIndex.active` truthful.
+     *
+     * A session that is stopped and then calibrated again becomes live a second time, and a
+     * session the phone binds away from stops being live without ever being stopped. Setting
+     * this only in [beginSession] and [endSession] leaves both cases lying: one publishing live
+     * data while marked inactive, the other marked active forever with nothing behind it.
+     */
+    fun setActive(sessionId: String, active: Boolean) {
+        database.child(SESSION_INDEX).child(sessionId).child("active").setValue(active)
+    }
+
     fun publishPhase(sessionId: String, phase: SessionPhase) {
         live(sessionId).updateChildren(
             mapOf(
@@ -57,6 +69,15 @@ class LiveSessionPublisher {
 
     fun publishWatchState(sessionId: String, watchState: String) {
         live(sessionId).child("watchState").setValue(watchState)
+    }
+
+    /**
+     * The calibration countdown, so the desktop can show progress rather than an unexplained
+     * pause. Without it a therapist who never touches the phone has no way to tell a running
+     * capture from a wedged one.
+     */
+    fun publishCalibrationRemaining(sessionId: String, secondsRemaining: Int) {
+        live(sessionId).child("calibrationSecondsRemaining").setValue(secondsRemaining)
     }
 
     /**

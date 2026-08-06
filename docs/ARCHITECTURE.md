@@ -415,7 +415,7 @@ Calibration reuses the session's own PPG stream rather than a dedicated command,
 needs no separate calibration mode. Only the phone's interpretation differs.
 
 ```
-Therapist presses "Begin calibration" (phone)
+Therapist presses "Start calibration" (desktop console — see DESKTOP_ARCHITECTURE.md)
    │
    ├─▶ phone: resolve watch node via CapabilityClient
    ├─▶ phone: clears the replayed calibration state
@@ -423,9 +423,12 @@ Therapist presses "Begin calibration" (phone)
    │
    ▼
 watch: WearCommandListenerService receives command
-   ├─▶ launches MainActivity — required twice over: only a visible component may
-   │      start a foreground service, and that service is what keeps the sensors
+   ├─▶ brings MainActivity forward — required twice over: only a visible component
+   │      may start a foreground service, and that service is what keeps the sensors
    │      alive once the screen sleeps
+   │      ⚠ a background activity launch is BLOCKED SILENTLY on modern Android, so
+   │        the activity reports its own visibility and a full screen intent
+   │        notification is posted whenever it is not already in front (see below)
    ├─▶ MainActivity starts SensorForegroundService (type: health)
    ├─▶ connects to Health Tracking Service, awaits ConnectionListener
    ├─▶ opens /ppg channel to phone
@@ -447,6 +450,30 @@ phone: accumulates green-channel samples for 120 s
 
 The capture is 120 s rather than the 30 s an ECG baseline needed, because PPG samples at 25 Hz
 instead of 500 Hz and requires more beats for RMSSD to settle.
+
+#### Waking the watch — a platform trap worth naming
+
+Every sensor command needs the watch's activity in front, and the obvious implementation of
+that is wrong in a way that leaves no trace:
+
+```kotlin
+val launched = runCatching { startActivity(intent) }.isSuccess
+if (launched) return          // ← always taken
+```
+
+**Android does not throw when it blocks a background activity launch.** It logs the refusal and
+returns normally, so `runCatching` reports success whatever happened, and any fallback behind
+that check is unreachable code. The symptom was a watch that obeyed commands whenever its screen
+happened to be awake and ignored them completely once it slept — which reads as an intermittent
+Bluetooth fault rather than a logic error, and cost real time to find.
+
+There is no API to ask afterwards whether the launch worked. The activity therefore reports its
+own visibility (`MainActivity.isVisible`, set in `onResume`/`onPause`), the service posts a
+full screen intent notification whenever it is not already in front, and the activity cancels
+that notification when it arrives by either route.
+
+This matters beyond the bug: with the therapist never touching either device, the watch waking
+itself is the only path from a command to a running sensor.
 
 #### Phase 2 — Session
 

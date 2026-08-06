@@ -1,6 +1,7 @@
 package com.iarinaihos.vret.presentation
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -17,6 +18,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.iarinaihos.vret.WearAppContainer
 import com.iarinaihos.vret.presentation.theme.VretWearTheme
 import com.iarinaihos.vret.service.SensorForegroundService
+import com.iarinaihos.vret.service.WearCommandListenerService
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -60,6 +62,19 @@ class MainActivity : ComponentActivity() {
                 SessionScreen(viewModel)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        isVisible = true
+        // Whichever route brought the app forward, the prompt has served its purpose.
+        getSystemService(NotificationManager::class.java)
+            ?.cancel(WearCommandListenerService.CALIBRATION_NOTIFICATION_ID)
+    }
+
+    override fun onPause() {
+        isVisible = false
+        super.onPause()
     }
 
     private fun requestSensorPermissions() {
@@ -110,8 +125,19 @@ class MainActivity : ComponentActivity() {
             ContextCompat.checkSelfPermission(this, Manifest.permission.BODY_SENSORS) ==
             PackageManager.PERMISSION_GRANTED
 
-    private companion object {
-        const val TAG = "VRET_WEAR"
+    companion object {
+        /**
+         * Whether this activity is in front.
+         *
+         * Needed because there is no way to ask afterwards whether a background activity launch
+         * succeeded: Android blocks them silently rather than throwing, so the only reliable
+         * signal is the activity itself reporting that it arrived.
+         */
+        @Volatile
+        var isVisible: Boolean = false
+            private set
+
+        private const val TAG = "VRET_WEAR"
         // Referenced by name rather than via Manifest.permission, which does not define them.
         const val HEART_RATE_PERMISSION = "android.permission.health.READ_HEART_RATE"
         const val PPG_PERMISSION = "android.permission.health.READ_OXYGEN_SATURATION"

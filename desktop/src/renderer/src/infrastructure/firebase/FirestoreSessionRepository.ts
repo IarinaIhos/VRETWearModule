@@ -122,4 +122,18 @@ export class FirestoreSessionRepository implements SessionRepository {
       { merge: true }
     )
   }
+
+  observeActiveSession(
+    therapistId: string,
+    listener: (sessionId: string | null) => void
+  ): Unsubscribe {
+    return onSnapshot(
+      doc(firestore(), THERAPISTS, therapistId),
+      (snapshot) => {
+        const value = snapshot.data()?.['activeSessionId']
+        listener(typeof value === 'string' && value !== '' ? value : null)
+      },
+      () => listener(null)
+    )
+  }
 }

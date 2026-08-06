@@ -60,10 +60,28 @@ class SessionSyncCoordinator(
 
         this.therapistId = therapistId
         presence.start(therapistId)
+        publishDeviceId(therapistId)
         observeActiveSession(therapistId)
         if (!collecting) {
             collecting = true
             collectPipeline()
+        }
+    }
+
+    /**
+     * Records which presence node belongs to this therapist.
+     *
+     * Presence is keyed by device id, and the RTDB rules deliberately do not allow reading the
+     * `presence` branch as a whole to search it. So the phone publishes the one pointer the
+     * desktop needs, rather than the desktop being given permission to enumerate devices.
+     */
+    private fun publishDeviceId(therapistId: String) {
+        scope.launch {
+            runCatching {
+                FirebaseModule.firestore.collection(THERAPISTS).document(therapistId)
+                    .set(mapOf(DEVICE_ID to presence.deviceId), SetOptions.merge())
+                    .await()
+            }.onFailure { Log.w(TAG, "Could not publish deviceId: ${it.message}") }
         }
     }
 
@@ -85,7 +103,14 @@ class SessionSyncCoordinator(
                 if (sessionId.isNullOrBlank()) {
                     unbind()
                 } else if (sessionId != _boundSessionId.value) {
-                    scope.launch { bind(sessionId) }
+                    // Release the session being left behind first. Moving the phone elsewhere
+                    // ends that session's live data without ever stopping it, so nothing else
+                    // would ever clear its index or its live node.
+                    val previous = _boundSessionId.value
+                    scope.launch {
+                        if (previous != null) live.endSession(previous)
+                        bind(sessionId)
+                    }
                 }
             }
     }
@@ -157,6 +182,12 @@ class SessionSyncCoordinator(
                 record.appendEvent(sessionId, "PHASE_${phase.name}", actor = "phone")
                 live.publishPhase(sessionId, phase)
 
+                // Re-asserted rather than set once at bind time: a stopped session that is
+                // calibrated again is live once more, and its index must say so.
+                if (phase != SessionPhase.STOPPED && phase != SessionPhase.ERROR) {
+                    live.setActive(sessionId, true)
+                }
+
                 if (phase == SessionPhase.STOPPED || phase == SessionPhase.ERROR) {
                     // The final partial chunk would otherwise be lost, and the live node would
                     // outlive the session forever.
@@ -198,6 +229,12 @@ class SessionSyncCoordinator(
         }
 
         scope.launch {
+            sessionRepository.calibrationSecondsRemaining.collect { seconds ->
+                _boundSessionId.value?.let { live.publishCalibrationRemaining(it, seconds) }
+            }
+        }
+
+        scope.launch {
             sessionRepository.sensorError.collect { error ->
                 presence.publishSensorError(error)
                 _boundSessionId.value?.let { live.publishSensorError(it, error) }
@@ -228,6 +265,7 @@ class SessionSyncCoordinator(
         const val THERAPISTS = "therapists"
         const val SESSIONS = "sessions"
         const val ACTIVE_SESSION_ID = "activeSessionId"
+        const val DEVICE_ID = "deviceId"
 
         /**
          * Metadata for the desktop's x-axis only. The analysis path derives its own effective

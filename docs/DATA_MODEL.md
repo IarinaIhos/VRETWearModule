@@ -4,10 +4,13 @@ Companion to [ARCHITECTURE.md](ARCHITECTURE.md), which covers signal acquisition
 processing. This document covers **persistence, ownership, real-time communication with the
 desktop application, and the plan to build it**.
 
-Status: **phases 1–4b implemented and verified end to end on hardware** (2026-08-06) — sign-in,
-session binding, calibration baseline, the live channel, sample chunking, the summary, cleanup
-on stop, and headless operation. Phases 5–8 (rules tests, the transfer function, the desktop
-application, Unity) remain design. Section 11 records the per-phase state.
+Status: **phases 1–4b implemented and verified end to end on hardware, and most of phase 7 with
+them** (2026-08-06) — sign-in, session binding, calibration baseline, the live channel, sample
+chunking, the summary, cleanup on stop, headless operation, and a desktop console that drives a
+full session without anyone touching the phone or the watch. Outstanding: automated rules and
+repository tests (5, and the tail of 2), the transfer function (6), the session report's
+graphs (7), and Unity (8). Section 11 records the per-phase state; the console is documented
+separately in [DESKTOP_ARCHITECTURE.md](DESKTOP_ARCHITECTURE.md).
 
 ---
 
@@ -63,6 +66,17 @@ therapists/{therapistId}          ← document id IS the Firebase Auth uid
 watches this one field and binds to whatever it names. Times are stored as Firestore
 `Timestamp`, not epoch millis, consistently across every collection.
 
+**Both clients must *follow* `activeSessionId`, never snapshot it.** Read once and cached, it
+goes stale the moment anything moves the phone — including the console that did the moving —
+and a stale binding means watching a different session from the one being recorded. That failure
+is silent: the console renders an empty live view that is working perfectly, on the wrong
+session.
+
+`deviceId` exists because presence is keyed by device and the RTDB rules deliberately refuse a
+read of the whole `presence` branch: a therapist should not be able to enumerate every device in
+a deployment to find their own. The phone publishes this pointer at bind time, and the console
+follows it to exactly one node.
+
 Using the Auth uid as the document id means rules can compare `request.auth.uid` directly with
 no lookup.
 
@@ -74,6 +88,7 @@ no lookup.
 therapists/{therapistId}
     displayName, email, organisation, createdAt, lastSeenAt
     activeSessionId      : string          ← the session this therapist's phone follows
+    deviceId             : string          ← which presence node belongs to this therapist
 
 patients/{patientId}                       ← TOP-LEVEL, independent instance
     therapistId          : string          ← current owner; the transfer field
@@ -183,6 +198,7 @@ Firestore, and live nodes are removed once a session ends.
 live/{sessionId}
     status        : "active"                                  ← on change
     watchState    : "ACTIVE"                                  ← on change
+    calibrationSecondsRemaining : 45                          ← countdown, during capture only
     sample        : { t, hr, rmssd, sdnn, pnn50, meanRr,      ← OVERWRITTEN 1/s
                       anxietyIndex, alertLevel, quality, beats }
     waveform      : { t, hz, green: [ … ] }                   ← OVERWRITTEN 1/s
@@ -224,6 +240,25 @@ History is a separate concern, served from Firestore chunks.
 
 Expected latency is 50–200 ms: appropriate for a human-in-the-loop display, and explicitly
 **not** suitable for closed-loop control. The therapist is the control loop.
+
+`calibrationSecondsRemaining` is published because a therapist who never touches the phone
+otherwise cannot tell a capture in progress from one that has silently wedged. It is the only
+progress signal during the longest wait in the whole flow.
+
+### 4.2a `sessionIndex.active` has to be maintained, not just set
+
+The obvious implementation writes `active: true` when the phone binds and `false` when the
+session stops. Two paths slip through it, and both were live bugs:
+
+- a session that is **stopped and then calibrated again** becomes live a second time, while its
+  index still says otherwise — publishing live data under a flag claiming nothing is running
+- a session the phone **binds away from** stops being live without ever being stopped, leaving
+  its flag `true` indefinitely with nothing behind it
+
+So the flag is re-asserted on every non-terminal phase change, and leaving a session releases it
+explicitly: its live node is removed and its index cleared. Nothing was insecure — the rules
+authorise on `therapistId`, not on `active` — but this is the field a console would use to
+answer "is this session running?", and it was answering wrongly in both directions.
 
 ### 4.3 `sessionIndex` exists because RTDB rules cannot read Firestore
 
@@ -686,7 +721,11 @@ underestimate.
 - Callable `transferPatient` with ownership check, chunked batch, audit entry
 - **Verifiable by:** emulator tests including the partial-failure and re-run cases
 
-### Phase 7 — Electron desktop application
+### Phase 7 — Electron desktop application ⚠️ largely done
+Detailed separately in [DESKTOP_ARCHITECTURE.md](DESKTOP_ARCHITECTURE.md), which records the
+architecture, the Electron security posture and the per-phase state. Auth, the patient and
+session read paths, the live view and full session control are implemented and verified on
+hardware; the graph-per-signal report remains outstanding.
 - Auth; patient list and patient detail; create session
 - Live view subscribing to RTDB — waveform, metrics, alert banners with action buttons
 - Session history and report from Firestore

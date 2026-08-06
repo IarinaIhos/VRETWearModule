@@ -1,4 +1,5 @@
 import { formatDateTime, formatDuration } from '../format'
+import { useAuthStore } from '../state/authStore'
 import { useClinicStore } from '../state/clinicStore'
 
 /**
@@ -14,9 +15,22 @@ export function PatientDetailScreen(): JSX.Element {
   const isLoading = useClinicStore((state) => state.isLoading)
   const error = useClinicStore((state) => state.error)
   const openSession = useClinicStore((state) => state.openSession)
+  const openLive = useClinicStore((state) => state.openLive)
+  const startSession = useClinicStore((state) => state.startSession)
+  const activeSessionId = useClinicStore((state) => state.activeSessionId)
+  const activeSessionPatientId = useClinicStore((state) => state.activeSessionPatientId)
   const back = useClinicStore((state) => state.back)
+  const therapistId = useAuthStore((state) => state.therapist?.id)
 
   if (patient === null) return <p className="muted">No patient selected.</p>
+
+  const thisPatientIsLive = activeSessionId !== '' && activeSessionPatientId === patient.id
+  // Only warned about when the owning patient is actually known — an unknown owner is not
+  // evidence of a conflict, and guessing would put a false claim in front of a clinician.
+  const anotherPatientIsLive =
+    activeSessionId !== '' &&
+    activeSessionPatientId !== '' &&
+    activeSessionPatientId !== patient.id
 
   return (
     <section className="panel">
@@ -27,10 +41,35 @@ export function PatientDetailScreen(): JSX.Element {
           </button>
           <h2>{patient.patientCode}</h2>
         </div>
-        <span className={patient.status === 'active' ? 'tag tag-active' : 'tag'}>
-          {patient.status}
-        </span>
+        <div className="row-side">
+          <span className={patient.status === 'active' ? 'tag tag-active' : 'tag'}>
+            {patient.status}
+          </span>
+          {thisPatientIsLive ? (
+            <button type="button" onClick={() => openLive(activeSessionId)}>
+              Open live session
+            </button>
+          ) : (
+            <button
+              type="button"
+              // An archived patient should not gain new sessions.
+              disabled={therapistId === undefined || isLoading || patient.status !== 'active'}
+              onClick={() =>
+                therapistId !== undefined && void startSession(patient, therapistId)
+              }
+            >
+              Start session
+            </button>
+          )}
+        </div>
       </header>
+
+      {anotherPatientIsLive && (
+        <p className="banner banner-elevated">
+          Another session is currently bound to the phone. Starting one here will move the phone
+          onto this patient — the other session keeps its recording but stops receiving data.
+        </p>
+      )}
 
       <dl className="facts">
         <dt>Phobia type</dt>

@@ -1,7 +1,17 @@
-import type { AuthGateway, PatientRepository, SessionRepository } from '@application/ports'
+import type {
+  AuthGateway,
+  CommandChannel,
+  LiveChannel,
+  PatientRepository,
+  PresenceMonitor,
+  SessionRepository
+} from '@application/ports'
 import { FirebaseAuthGateway } from '@infrastructure/firebase/FirebaseAuthGateway'
 import { FirestorePatientRepository } from '@infrastructure/firebase/FirestorePatientRepository'
 import { FirestoreSessionRepository } from '@infrastructure/firebase/FirestoreSessionRepository'
+import { RtdbCommandChannel } from '@infrastructure/firebase/RtdbCommandChannel'
+import { RtdbLiveChannel } from '@infrastructure/firebase/RtdbLiveChannel'
+import { RtdbPresenceMonitor } from '@infrastructure/firebase/RtdbPresenceMonitor'
 
 /**
  * The composition root: the single place adapters are bound to ports.
@@ -14,6 +24,9 @@ export interface Dependencies {
   readonly auth: AuthGateway
   readonly patients: PatientRepository
   readonly sessions: SessionRepository
+  readonly live: LiveChannel
+  readonly commands: CommandChannel
+  readonly presence: PresenceMonitor
 }
 
 let dependencies: Dependencies | null = null
@@ -22,7 +35,10 @@ export function deps(): Dependencies {
   dependencies ??= {
     auth: new FirebaseAuthGateway(),
     patients: new FirestorePatientRepository(),
-    sessions: new FirestoreSessionRepository()
+    sessions: new FirestoreSessionRepository(),
+    live: new RtdbLiveChannel(),
+    commands: new RtdbCommandChannel(),
+    presence: new RtdbPresenceMonitor()
   }
   return dependencies
 }

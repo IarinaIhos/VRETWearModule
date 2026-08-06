@@ -70,8 +70,14 @@ export function commandAvailability(
   if (!presence.watchReachable) {
     return { allowed: false, reason: 'The phone cannot reach the watch.' }
   }
-  if (presence.sensorError !== null) {
-    return { allowed: false, reason: presence.sensorError }
-  }
+  /*
+   * `sensorError` deliberately does not block.
+   *
+   * It describes what went wrong last time, not whether the relay can act now — "could not
+   * find a stable pulse" is a reason to try again with the watch worn properly, and gating on
+   * it would lock the therapist out of the very command that clears it. Only conditions that
+   * genuinely make a command undeliverable disable the controls; everything else is shown and
+   * left to the clinician's judgement.
+   */
   return { allowed: true, reason: null }
 }

@@ -20,6 +20,13 @@ export interface LiveSnapshot {
   readonly waveform: Waveform | null
   readonly lastAlert: Alert | null
   readonly sensorError: string | null
+  /**
+   * Seconds left in a resting capture, or null outside one.
+   *
+   * Published because a therapist who never touches the phone otherwise cannot distinguish a
+   * capture in progress from one that has silently wedged.
+   */
+  readonly calibrationSecondsRemaining: number | null
   readonly updatedAtMs: number | null
 }
 
@@ -30,6 +37,7 @@ export const EMPTY_LIVE_SNAPSHOT: LiveSnapshot = {
   waveform: null,
   lastAlert: null,
   sensorError: null,
+  calibrationSecondsRemaining: null,
   updatedAtMs: null
 }
 

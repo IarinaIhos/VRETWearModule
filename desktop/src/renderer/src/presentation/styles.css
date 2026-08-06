@@ -339,3 +339,91 @@ button.link:hover {
   border-color: var(--danger);
   color: var(--danger);
 }
+
+/* ---- Navigation ---- */
+
+.nav {
+  display: flex;
+  gap: 4px;
+  margin-left: 20px;
+}
+
+.navlink {
+  background: none;
+  border: none;
+  border-radius: 8px;
+  padding: 6px 12px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.navlink-on {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+/* ---- Live view ---- */
+
+.tile-unit {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.banner-danger,
+.banner-high {
+  border-color: var(--danger);
+  background: rgba(255, 107, 107, 0.08);
+}
+
+.banner-elevated {
+  border-color: #d9a441;
+  background: rgba(217, 164, 65, 0.08);
+}
+
+/* ---- Session controls ---- */
+
+.controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.control-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+button.danger {
+  background: var(--danger);
+  color: #2a0808;
+}
+
+.chart {
+  width: 100%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+}
+
+/* uPlot ships light-theme defaults; these pull it into the console's palette. */
+.u-legend {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.u-legend .u-marker {
+  border-radius: 2px;
+}

@@ -46,17 +46,29 @@ class WearCommandListenerService : WearableListenerService() {
     }
 
     /**
-     * Direct activity launches from a background service are restricted on modern Android,
-     * so a full screen intent notification is posted as a fallback route.
+     * Brings the session UI forward so sensors can start.
+     *
+     * The obvious implementation does not work: a background activity launch is **blocked
+     * silently** on modern Android, not refused with an exception, so `runCatching` around
+     * `startActivity` reports success no matter what happened and any fallback behind that
+     * check is dead code. This one attempted the launch, believed it, and never posted its own
+     * notification - so a watch whose screen had slept simply ignored every command.
+     *
+     * There is no way to ask afterwards whether the launch worked, so the activity reports its
+     * own visibility instead, and the full screen intent is posted whenever it is not already
+     * in front. [MainActivity] cancels the notification when it arrives by either route.
      */
     private fun bringAppToForeground() {
+        if (MainActivity.isVisible) return
+
         val intent = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
-        val launched = runCatching { startActivity(intent) }.isSuccess
-        if (launched) return
+        // Still attempted: it succeeds while the app is recently foregrounded, which avoids a
+        // notification in the common case of two commands in quick succession.
+        runCatching { startActivity(intent) }
 
-        Log.w(TAG, "Direct activity launch blocked, falling back to a full screen intent")
+        Log.i(TAG, "Posting full screen intent to bring the session UI forward")
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(
@@ -72,8 +84,8 @@ class WearCommandListenerService : WearableListenerService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = Notification.Builder(this, CALIBRATION_CHANNEL_ID)
-            .setContentTitle("Calibration ready")
-            .setContentText("Tap to begin the ECG baseline")
+            .setContentTitle("Session starting")
+            .setContentText("Tap to open VRET")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setFullScreenIntent(pending, true)
             .setAutoCancel(true)
@@ -86,18 +98,20 @@ class WearCommandListenerService : WearableListenerService() {
         super.onDestroy()
     }
 
-    private companion object {
-        const val TAG = "VRET_WEAR"
-        const val PATH_COMMAND = "/cmd"
-        const val CMD_CALIBRATE = "CALIBRATE"
-        const val CMD_START = "START"
-        const val CMD_PAUSE = "PAUSE"
-        const val CMD_RESUME = "RESUME"
-        const val CMD_STOP = "STOP"
-        const val CALIBRATION_CHANNEL_ID = "vret_calibration_channel"
+    companion object {
+        /** Cancelled by MainActivity once the UI is up, whichever route brought it there. */
         const val CALIBRATION_NOTIFICATION_ID = 2
 
+        private const val TAG = "VRET_WEAR"
+        private const val PATH_COMMAND = "/cmd"
+        private const val CMD_CALIBRATE = "CALIBRATE"
+        private const val CMD_START = "START"
+        private const val CMD_PAUSE = "PAUSE"
+        private const val CMD_RESUME = "RESUME"
+        private const val CMD_STOP = "STOP"
+        private const val CALIBRATION_CHANNEL_ID = "vret_calibration_channel"
+
         /** Commands that start sensors, and therefore need the activity visible first. */
-        val SENSOR_COMMANDS = setOf(CMD_CALIBRATE, CMD_START, CMD_RESUME)
+        private val SENSOR_COMMANDS = setOf(CMD_CALIBRATE, CMD_START, CMD_RESUME)
     }
 }

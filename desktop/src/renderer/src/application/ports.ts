@@ -42,6 +42,17 @@ export interface SessionRepository {
   create(patientId: string, therapistId: string): Promise<string>
   /** Points the therapist's phone at a session, or at nothing when null. */
   setActiveSession(therapistId: string, sessionId: string | null): Promise<void>
+  /**
+   * Follows the binding as it changes.
+   *
+   * Read once at sign-in it goes stale the moment anything moves the phone — including this
+   * console. Since the binding decides which session is being recorded, a stale copy of it is
+   * the difference between watching the live session and watching an empty one.
+   */
+  observeActiveSession(
+    therapistId: string,
+    listener: (sessionId: string | null) => void
+  ): Unsubscribe
 }
 
 export interface LiveChannel {

@@ -24,7 +24,13 @@ import com.google.firebase.database.ValueEventListener
 class PresencePublisher(context: Context) {
 
     private val appContext = context.applicationContext
-    private val deviceId: String = resolveDeviceId()
+
+    /**
+     * Exposed so the therapist record can point at this node. The desktop cannot discover it
+     * otherwise: presence is keyed by device, and the RTDB rules deliberately forbid reading
+     * the whole `presence` branch to go looking.
+     */
+    val deviceId: String = resolveDeviceId()
     private val node get() = FirebaseModule.database.reference.child(PRESENCE).child(deviceId)
 
     private var connectionListener: ValueEventListener? = null
