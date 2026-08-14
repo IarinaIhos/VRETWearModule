@@ -1,211 +1,648 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
-import { ACTION_LABELS, METRIC_LABELS } from '@domain/biometrics'
+/**
+ * How many readings the live charts show at once.
+ *
+ * The pipeline samples at 1 Hz — the phone analyses on a 1,000 ms cadence and the publisher
+ * throttles to one write a second — so this is the last minute. Two minutes spread each reading
+ * across too few pixels to see it move; a minute gives every second visible width, which is
+ * what makes the line appear to advance rather than jump.
+ */
+const LIVE_WINDOW_SAMPLES = 60
 
-import { CONTROL_COMMANDS } from '@domain/controls'
+import { METRIC_LABELS } from '@domain/biometrics'
+import { hasSessionClock, stageOf, STAGE_LABELS } from '@domain/controls'
+import { inSessionOrder } from '@domain/note'
 
 import { LineChart, type Series } from '../components/LineChart'
-import { SessionControls } from '../components/SessionControls'
-import { formatDateTime, formatNumber, formatPercent } from '../format'
+import { MetricTile } from '../components/MetricTile'
+import { NoteComposer } from '../components/NoteComposer'
+import { SessionActions, SessionFeedback } from '../components/SessionControls'
+import { formatClock, formatNumber, formatPercent } from '../format'
 import { useAuthStore } from '../state/authStore'
 import { useClinicStore } from '../state/clinicStore'
 import { useLiveStore } from '../state/liveStore'
+import { useNotesStore } from '../state/notesStore'
 
-/**
- * What the patient's body is doing, right now.
- *
- * Everything here comes from the Realtime Database rather than the clinical record: latency of
- * 50–200 ms is appropriate for a human reading a screen, and explicitly not suitable for
- * closed-loop control. The therapist is the control loop.
- */
 export function LiveSessionScreen({ sessionId }: { readonly sessionId: string }): JSX.Element {
   const patient = useClinicStore((state) => state.selectedPatient)
-  const back = useClinicStore((state) => state.back)
+  const openSession = useClinicStore((state) => state.openSession)
+  /*
+   * What went wrong while setting the session up, which until now was written and never read.
+   *
+   * `startSession` reports here when it could not register the Realtime Database ownership
+   * mirror — and that mirror is precisely what authorises a command write, so the therapist
+   * would meet a refused calibration with no idea it had been predicted a moment earlier.
+   */
+  const setupError = useClinicStore((state) => state.error)
+  const therapist = useAuthStore((state) => state.therapist)
 
-  const therapistId = useAuthStore((state) => state.therapist?.id)
   const watch = useLiveStore((state) => state.watch)
   const stopWatching = useLiveStore((state) => state.stopWatching)
   const snapshot = useLiveStore((state) => state.snapshot)
+  const session = useLiveStore((state) => state.session)
   const trend = useLiveStore((state) => state.trend)
-  const connectedAtMs = useLiveStore((state) => state.connectedAtMs)
   const commands = useLiveStore((state) => state.commands)
+  const alerts = useLiveStore((state) => state.alerts)
   const presence = useLiveStore((state) => state.presence)
   const commandError = useLiveStore((state) => state.commandError)
   const send = useLiveStore((state) => state.send)
 
+  const sessionNotes = useNotesStore((state) => state.sessionNotes)
+  const watchSession = useNotesStore((state) => state.watchSession)
+  const stopWatchingSession = useNotesStore((state) => state.stopWatchingSession)
+  const addSessionNote = useNotesStore((state) => state.addSessionNote)
+
   useEffect(() => {
-    if (therapistId === undefined) return
-    watch(sessionId, therapistId)
-    return stopWatching
-  }, [sessionId, therapistId, watch, stopWatching])
+    watch(sessionId)
+    watchSession(sessionId)
+    return () => {
+      stopWatching()
+      stopWatchingSession()
+    }
+  }, [sessionId, watch, stopWatching, watchSession, stopWatchingSession])
 
-  const waveformX = useMemo(
-    () => (snapshot.waveform?.green ?? []).map((_, index) => index),
-    [snapshot.waveform]
+  const baseline = session?.baseline ?? null
+  const stage = stageOf({
+    status: session?.status ?? null,
+    hasBaseline: baseline !== null,
+    hasSummary: session?.summary != null
+  })
+
+  /*
+   * A finished session opens its report by itself.
+   *
+   * Stopping is the end of the therapist's work at the instrument, and the next thing they want
+   * is what was recorded — an interstitial screen with one button on it is a step that exists
+   * only because someone had to write the navigation. The summary is written by the phone on
+   * stop, so by the time the stage reads `finished` there is a report to show.
+   */
+  useEffect(() => {
+    if (stage === 'finished') void openSession(sessionId)
+  }, [stage, sessionId, openSession])
+
+  const sensorError = snapshot.sensorError ?? presence?.sensorError ?? null
+  const startedAtMs = session?.startedAtMs ?? null
+  const elapsedMs = useElapsed(startedAtMs, stage === 'running')
+  const showClock = hasSessionClock(stage) && startedAtMs !== null
+
+  const isLive = stage === 'running' || stage === 'paused'
+
+  /*
+   * A moving window, not the whole session.
+   *
+   * Live charts answer "what is happening now"; the whole recording belongs to the report. Left
+   * to accumulate, the line compresses as the session runs — the same physiological change
+   * looks dramatic in the first minute and invisible in the twentieth — and the axis keeps
+   * shifting under a therapist trying to read it. A fixed window keeps the scale constant, so
+   * movement means the same thing throughout.
+   */
+  const recent = useMemo(() => trend.slice(-LIVE_WINDOW_SAMPLES), [trend])
+  const recentTimes = useMemo(
+    () => recent.map((s) => (s.timestampMs - (startedAtMs ?? s.timestampMs)) / 1000),
+    [recent, startedAtMs]
   )
-  const waveformSeries = useMemo<Series[]>(
-    () => [
-      {
-        label: 'PPG green',
-        colour: '#4aa8ff',
-        values: snapshot.waveform?.green ?? []
-      }
-    ],
-    [snapshot.waveform]
-  )
 
-  const trendX = useMemo(() => trend.map((s) => s.timestampMs / 1000), [trend])
-  const trendSeries = useMemo<Series[]>(
-    () => [
-      { label: 'Heart rate', colour: '#ff9f5a', values: trend.map((s) => s.hr) },
-      { label: 'RMSSD', colour: '#6fd39a', values: trend.map((s) => s.rmssd) }
-    ],
-    [trend]
-  )
-  const anxietySeries = useMemo<Series[]>(
-    () => [
-      {
-        label: 'Anxiety index',
-        colour: '#ff6b6b',
-        values: trend.map((s) => s.anxietyIndex)
-      }
-    ],
-    [trend]
-  )
-
-  const { sample, waveform, lastAlert, status, watchState, sensorError } = snapshot
-
-  return (
-    <section className="panel">
-      <header className="panel-head">
-        <div>
-          <button type="button" className="link" onClick={back}>
-            ← {patient === null ? 'Patients' : patient.patientCode}
-          </button>
-          {/* The patient is named on the live view because a screen of physiological numbers
-              with no identity attached is exactly the sort of thing that gets misattributed. */}
-          <h2>{patient === null ? 'Live session' : `Live · ${patient.patientCode}`}</h2>
-          <span className="muted small mono">{sessionId}</span>
-        </div>
-        <div className="row-side">
-          <span className={`tag tag-${status ?? 'created'}`}>{status ?? 'waiting'}</span>
-          <span className="muted small">watch: {watchState ?? 'unknown'}</span>
-        </div>
-      </header>
-
-      <SessionControls
-        status={status}
+  const actions =
+    therapist === null ? null : (
+      <SessionActions
+        stage={stage}
         presence={presence}
         commands={commands}
-        error={commandError}
-        onSend={(control) => {
-          if (therapistId !== undefined) void send(CONTROL_COMMANDS[control], therapistId)
-        }}
+        onSend={(type) => void send(type, therapist.id)}
       />
+    )
 
-      {snapshot.calibrationSecondsRemaining !== null &&
-        snapshot.calibrationSecondsRemaining > 0 && (
-          <p className="banner banner-elevated">
-            Calibrating — {snapshot.calibrationSecondsRemaining}s remaining. The patient should
-            stay still and quiet; this capture becomes the baseline every threshold in the
-            session is measured against.
-          </p>
+  if (isLive) {
+    return (
+      <main className="session-ground">
+        <header className="dashboard-header">
+          <h2>Patient - {patient?.patientCode ?? 'P001'}</h2>
+          <div className="cluster">
+            {actions}
+          </div>
+          {showClock && (
+            <h2 className="num">Session duration: {formatClock(elapsedMs)}</h2>
+          )}
+        </header>
+
+        {sensorError !== null && (
+          <div className="banner crit" style={{ marginBottom: 16 }}>
+            <div>
+              {/* Forwarded verbatim from the watch — some faults cannot be fixed remotely and
+                  the system's job is to say precisely which. */}
+              <strong>Sensor problem</strong>
+              {sensorError}
+            </div>
+          </div>
         )}
 
-      {sensorError !== null && (
-        <p className="banner banner-danger">
-          {/* Forwarded verbatim from the watch. Some faults cannot be fixed remotely, and the
-              system's job is to say precisely which. */}
-          Sensor problem: {sensorError}
-        </p>
-      )}
+        {commandError !== null && (
+          <div className="banner crit" style={{ marginBottom: 16 }}>
+            <div>
+              <strong>{commandError}</strong>
+            </div>
+          </div>
+        )}
 
-      {lastAlert !== null && lastAlert.level !== 'NONE' && (
-        <div className={`banner banner-${lastAlert.level.toLowerCase()}`}>
-          <strong>
-            {METRIC_LABELS[lastAlert.metric]} {lastAlert.level}
-          </strong>
-          <span>
-            {formatNumber(lastAlert.value)} against a baseline of{' '}
-            {formatNumber(lastAlert.baseline)} · {formatDateTime(lastAlert.timestampMs)}
-          </span>
-          {lastAlert.suggestedActions.length > 0 && (
-            <span className="muted small">
-              Suggested: {lastAlert.suggestedActions.map((a) => ACTION_LABELS[a]).join(' · ')}
+        {setupError !== null && (
+          <div className="banner warn" style={{ marginBottom: 16 }}>
+            <div>{setupError}</div>
+          </div>
+        )}
+
+        <div className="dashboard-main">
+          <aside className="sidebar">
+            {/* Alerts first: it is the one panel that must be found without looking. */}
+            <div className="dash-panel alert-box">
+              <div className="card-head" style={{ marginBottom: 8 }}>
+                <h3 style={{ margin: 0 }}>Alerts</h3>
+                {alerts.length > 0 && <span className="tiny">{alerts.length}</span>}
+              </div>
+              {alerts.length === 0 ? (
+                <p className="tiny">No threshold breaches.</p>
+              ) : (
+                <div className="alert-list">
+                  {alerts.map((alert) => (
+                    <div className="alert-row" key={`${alert.timestampMs}-${alert.metric}`}>
+                      <div className="alert-text">
+                        <strong className="tiny">
+                          {METRIC_LABELS[alert.metric]} {alert.level.toLowerCase()}
+                        </strong>
+                        <span className="tiny">
+                          {formatNumber(alert.value)} vs {formatNumber(alert.baseline)} ·{' '}
+                          {formatClock(Math.max(0, alert.timestampMs - (startedAtMs ?? 0)))}
+                        </span>
+                      </div>
+                      {/* Beside the alert, not beneath it — the breach and what to do about it
+                          read as one line rather than two. */}
+                      <div className="alert-actions">
+                        <button
+                          type="button"
+                          className="btn stop sm"
+                          onClick={() => therapist && void send('STOP', therapist.id)}
+                        >
+                          Stop
+                        </button>
+                        <button
+                          type="button"
+                          className="btn white sm"
+                          onClick={() => therapist && void send('PAUSE', therapist.id)}
+                        >
+                          Pause
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="dash-panel compact">
+              <h3>VR stats</h3>
+              <div className="intensity-ctrl">
+                <button
+                  className="intensity-btn"
+                  onClick={() => therapist && send('DECREASE_INTENSITY', therapist.id)}
+                >
+                  -
+                </button>
+                <span>Intensity</span>
+                <button
+                  className="intensity-btn"
+                  onClick={() => therapist && send('INCREASE_INTENSITY', therapist.id)}
+                >
+                  +
+                </button>
+              </div>
+            </div>
+
+            <div className="dash-panel grow" style={{ display: 'flex', flexDirection: 'column' }}>
+              <div className="video-placeholder">Live video</div>
+            </div>
+
+            {/* Notes stay reachable during the session. Written the moment they are typed and
+                stamped with the session clock, so a note lands beside the reading it
+                describes. */}
+            <div className="dash-panel notes-panel">
+              <h3>Notes</h3>
+              {therapist !== null && (
+                <NoteComposer
+                  placeholder={`Note… stamped ${formatClock(elapsedMs)}`}
+                  submitLabel="Add"
+                  onSubmit={(text) =>
+                    addSessionNote(sessionId, text, showClock ? elapsedMs : null, {
+                      id: therapist.id,
+                      name: therapist.displayName || therapist.email
+                    })
+                  }
+                />
+              )}
+              <div className="notes-list">
+                {sessionNotes.length === 0 ? (
+                  <p className="tiny muted">No notes yet.</p>
+                ) : (
+                  inSessionOrder(sessionNotes).map((note) => (
+                    <div className="note" key={note.id}>
+                      <span className="when">
+                        {note.elapsedMs === null ? 'setup' : formatClock(note.elapsedMs)}
+                      </span>
+                      <span className="what">{note.text}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </aside>
+
+          <section className="main-content">
+            <div className="dash-panel" style={{ minHeight: 120 }}>
+              <h3>Calibration results</h3>
+              {baseline !== null && (
+                // The same tiles as everywhere else, so the resting figures a therapist
+                // compares against read in the same form as the live values they compare.
+                <div className="tiles" style={{ marginTop: 10 }}>
+                  <MetricTile
+                    label="RMSSD"
+                    value={formatNumber(baseline.baselineRmssd)}
+                    unit="ms"
+                  />
+                  <MetricTile
+                    label="Mean RR"
+                    value={formatNumber(baseline.baselineMeanRr)}
+                    unit="ms"
+                  />
+                  <MetricTile
+                    label="SDNN"
+                    value={formatNumber(baseline.baselineSdnn)}
+                    unit="ms"
+                  />
+                  <MetricTile
+                    label="pNN50"
+                    value={formatNumber(baseline.baselinePnn50, 2)}
+                  />
+                  <MetricTile
+                    label="Resting HR"
+                    value={String(baseline.baselineHr)}
+                    unit="bpm"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* No heading: four labelled charts do not need a word telling you they are charts,
+                and the row it occupied is height the charts can use. */}
+            <div className="stats-container">
+              <div className="stats-grid">
+                <TrendCard
+                  title="Heart rate"
+                  unit="bpm"
+                  colour="#1D4FD7"
+                  values={recent.map((s) => s.hr)}
+                  times={recentTimes}
+                  baseline={baseline?.baselineHr ?? null}
+                />
+                <TrendCard
+                  title="RMSSD"
+                  unit="ms"
+                  colour="#D93B30"
+                  values={recent.map((s) => s.rmssd)}
+                  times={recentTimes}
+                  baseline={baseline?.baselineRmssd ?? null}
+                />
+                <TrendCard
+                  title="Anxiety index"
+                  unit=""
+                  colour="#E07A2C"
+                  values={recent.map((s) => s.anxietyIndex)}
+                  times={recentTimes}
+                  baseline={null}
+                />
+                {/* Every reading against the baseline it is judged by — a raw RMSSD means
+                    nothing without this patient's resting figure beside it. */}
+                <div className="stat-card">
+                  <h3 style={{ fontSize: 13, marginBottom: 10 }}>Now</h3>
+                  <div className="now-grid">
+                    <MetricTile
+                      label="Heart rate"
+                      value={String(snapshot.sample?.hr ?? '—')}
+                      unit="bpm"
+                      metric="HEART_RATE"
+                      reading={snapshot.sample?.hr}
+                      baseline={baseline?.baselineHr}
+                    />
+                    <MetricTile
+                      label="RMSSD"
+                      value={
+                        snapshot.sample === null ? '—' : formatNumber(snapshot.sample.rmssd)
+                      }
+                      unit="ms"
+                      metric="RMSSD"
+                      reading={snapshot.sample?.rmssd}
+                      baseline={baseline?.baselineRmssd}
+                    />
+                    <MetricTile
+                      label="Anxiety index"
+                      value={
+                        snapshot.sample === null
+                          ? '—'
+                          : formatNumber(snapshot.sample.anxietyIndex, 2)
+                      }
+                      footnote="0 calm · 1 peak"
+                    />
+                    <MetricTile
+                      label="Signal quality"
+                      value={
+                        snapshot.sample === null
+                          ? '—'
+                          : formatPercent(snapshot.sample.signalQuality)
+                      }
+                      tone={
+                        snapshot.sample !== null && !snapshot.sample.isReliable
+                          ? 'flag'
+                          : 'plain'
+                      }
+                      footnote={
+                        snapshot.sample !== null && !snapshot.sample.isReliable
+                          ? 'below threshold'
+                          : undefined
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+    )
+  }
+
+  /*
+   * Setup and aftermath: explain, calibrate, review the baseline, or read the outcome.
+   *
+   * On cream rather than the session ground, because none of this is monitoring — and every
+   * stage renders something. A stage that draws nothing leaves a therapist on a blank screen
+   * with a dead button and no way to tell whether the app has failed or is simply waiting.
+   */
+  return (
+    <main className="setup-ground">
+      <div className="content wide stack">
+        <header className="card-head" style={{ alignItems: 'center' }}>
+          <div className="cluster">
+            <h2>{patient?.patientCode ?? 'Session'}</h2>
+            <span className={stage === 'calibration-abandoned' ? 'pill crit' : 'pill'}>
+              {STAGE_LABELS[stage]}
             </span>
+          </div>
+          {actions}
+        </header>
+
+        {/* Says why a control is unavailable. Without it, a disabled button is indistinguishable
+            from a broken one. */}
+        <SessionFeedback presence={presence} commands={commands} error={commandError} />
+
+        {/* Above the stage panel, because it explains why the button in the header may refuse. */}
+        {setupError !== null && (
+          <div className="banner warn">
+            <div>{setupError}</div>
+          </div>
+        )}
+
+        {sensorError !== null && stage !== 'finished' && (
+          <div className="banner crit">
+            <div>
+              <strong>Sensor problem</strong>
+              {sensorError}
+            </div>
+          </div>
+        )}
+
+        {stage === 'explain' && (
+          <section className="card" style={{ maxWidth: 680 }}>
+            <h3 style={{ marginBottom: 8 }}>Before you begin</h3>
+            <p className="tiny" style={{ lineHeight: 1.7 }}>
+              A session starts with a resting capture from {patient?.patientCode ?? 'the patient'}
+              &rsquo;s watch. It takes about two minutes and produces the baseline every alert in
+              the session is measured against — resting heart-rate variability differs enormously
+              between people, so a fixed threshold would fire constantly for one patient and
+              never for another.
+            </p>
+            <ol className="tiny muted" style={{ margin: '10px 0 0', paddingLeft: 18, lineHeight: 1.9 }}>
+              <li>Watch worn snugly, high on the wrist, away from the wrist bone.</li>
+              <li>Patient seated with their arm resting and still.</li>
+              <li>No talking until the countdown finishes.</li>
+            </ol>
+          </section>
+        )}
+
+        {stage === 'calibrating' && (
+          <section className="calibrating">
+            {/* The bar alone: it shows both that the capture is running and how far through it
+                is, which a spinner beside it could only repeat less precisely. */}
+            <Progress secondsRemaining={snapshot.calibrationSecondsRemaining} />
+            <div>
+              <div className="num countdown-value">
+                {snapshot.calibrationSecondsRemaining ?? '—'}
+                <span>s</span>
+              </div>
+              <div className="tiny muted">remaining</div>
+            </div>
+            <div className="card instructions">
+              <h3 style={{ marginBottom: 8 }}>Keep the patient still</h3>
+              <p className="tiny muted" style={{ lineHeight: 1.7 }}>
+                Arm resting on a surface, no talking. This capture becomes the reference for
+                every threshold in the session, so a restless one is worth abandoning rather
+                than accepting.
+              </p>
+            </div>
+          </section>
+        )}
+
+        {stage === 'calibration-abandoned' && (
+          <section className="card" style={{ maxWidth: 680 }}>
+            <h3 style={{ marginBottom: 8 }}>Calibration did not finish</h3>
+            <p className="tiny" style={{ lineHeight: 1.7 }}>
+              No baseline was recorded, so a session cannot start — every threshold is measured
+              against one. Move the watch higher on the wrist, away from the wrist bone, make
+              sure it is snug, and run it again.
+            </p>
+          </section>
+        )}
+
+        {stage === 'calibrated' && baseline !== null && (
+          <section className="card">
+            <div className="card-head">
+              <h3>Baseline ready</h3>
+              <span className="tiny muted">
+                {baseline.beatCount} beats · {baseline.samplingHz} Hz
+              </span>
+            </div>
+            <div className="tiles big baseline">
+              <MetricTile label="RMSSD" value={formatNumber(baseline.baselineRmssd)} unit="ms" />
+              <MetricTile label="Mean RR" value={formatNumber(baseline.baselineMeanRr)} unit="ms" />
+              <MetricTile label="SDNN" value={formatNumber(baseline.baselineSdnn)} unit="ms" />
+              <MetricTile label="pNN50" value={formatNumber(baseline.baselinePnn50, 2)} />
+              <MetricTile label="Resting HR" value={String(baseline.baselineHr)} unit="bpm" />
+            </div>
+            <p className="tiny muted" style={{ marginTop: 12 }}>
+              These are what every alert in the session will be measured against. If they look
+              unlike this patient&rsquo;s usual resting state, recalibrate before starting.
+            </p>
+          </section>
+        )}
+
+        {stage === 'finished' && (
+          <div className="banner info">
+            <div style={{ flex: 1 }}>
+              <strong>Session finished.</strong>
+              The recording, its graphs and these notes are in the report.
+            </div>
+            <button type="button" className="btn" onClick={() => void openSession(sessionId)}>
+              Open report
+            </button>
+          </div>
+        )}
+
+        {/* Notes stay reachable at every stage — including before a session starts, where they
+            are stamped with wall-clock time because there is no session clock yet. */}
+        <section className="card">
+          <div className="card-head">
+            <h3>Session notes</h3>
+            <span className="tiny muted">Saved immediately · never held until stop</span>
+          </div>
+          {therapist !== null && stage !== 'finished' && (
+            <NoteComposer
+              placeholder="Note what you are seeing…"
+              submitLabel="Add note"
+              onSubmit={(text) =>
+                addSessionNote(sessionId, text, showClock ? elapsedMs : null, {
+                  id: therapist.id,
+                  name: therapist.displayName || therapist.email
+                })
+              }
+            />
           )}
-        </div>
-      )}
-
-      {sample === null ? (
-        <p className="muted">
-          Connected, waiting for readings. Nothing is published until a session is running.
-        </p>
-      ) : (
-        <div className="tiles">
-          <Tile label="Heart rate" value={`${sample.hr}`} unit="bpm" />
-          <Tile label="RMSSD" value={formatNumber(sample.rmssd)} unit="ms" />
-          <Tile label="SDNN" value={formatNumber(sample.sdnn)} unit="ms" />
-          <Tile label="Mean RR" value={formatNumber(sample.meanRr)} unit="ms" />
-          <Tile label="Anxiety index" value={formatNumber(sample.anxietyIndex, 2)} />
-          <Tile
-            label="Signal quality"
-            value={formatPercent(sample.signalQuality)}
-            warn={!sample.isReliable}
-          />
-        </div>
-      )}
-
-      {sample !== null && !sample.isReliable && (
-        <p className="muted small">
-          This reading is below the reliability threshold — too few beats or poor sensor
-          contact. The numbers above are shown, but should not be acted on.
-        </p>
-      )}
-
-      <h3>PPG waveform</h3>
-      {waveform === null ? (
-        <p className="muted">No waveform yet.</p>
-      ) : (
-        <>
-          <LineChart x={waveformX} series={waveformSeries} height={160} />
-          <p className="muted small">
-            {waveform.green.length} points at {waveform.samplingHz} Hz, refreshed once a second.
-          </p>
-        </>
-      )}
-
-      <h3>Trend since you connected</h3>
-      {trend.length < 2 ? (
-        <p className="muted">
-          Collecting. The live channel is overwritten rather than appended, so it carries no
-          history — this chart fills forward from{' '}
-          {connectedAtMs === null ? 'now' : formatDateTime(connectedAtMs)}. The full recording is
-          in the session report.
-        </p>
-      ) : (
-        <>
-          <LineChart x={trendX} series={trendSeries} height={180} xIsTime />
-          <LineChart x={trendX} series={anxietySeries} height={140} xIsTime />
-        </>
-      )}
-    </section>
+          {sessionNotes.length === 0 ? (
+            <p className="tiny muted" style={{ marginTop: 8 }}>
+              No notes yet.
+            </p>
+          ) : (
+            <div className="note-grid" style={{ marginTop: 8 }}>
+              {inSessionOrder(sessionNotes).map((note) => (
+                <div className="note" key={note.id}>
+                  <span className="when">
+                    {note.elapsedMs === null ? 'setup' : formatClock(note.elapsedMs)}
+                  </span>
+                  <span className="what">{note.text}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    </main>
   )
 }
 
-function Tile(props: {
-  readonly label: string
-  readonly value: string
-  readonly unit?: string | undefined
-  readonly warn?: boolean | undefined
-}): JSX.Element {
+/**
+ * How far through the capture we are.
+ *
+ * The total is learned rather than assumed: only the remaining seconds are published, and the
+ * capture length differs by signal source — a PPG capture runs several times longer than the
+ * ECG one it replaced. Remembering the highest value seen gives an honest denominator without
+ * hard-coding a number that would quietly become wrong.
+ */
+function Progress({ secondsRemaining }: { readonly secondsRemaining: number | null }): JSX.Element {
+  const [total, setTotal] = useState(0)
+  useEffect(() => {
+    if (secondsRemaining !== null && secondsRemaining > total) setTotal(secondsRemaining)
+  }, [secondsRemaining, total])
+
+  const percent =
+    total > 0 && secondsRemaining !== null
+      ? Math.min(100, ((total - secondsRemaining) / total) * 100)
+      : 0
+
   return (
-    <div className={props.warn === true ? 'tile tile-warn' : 'tile'}>
-      <span className="tile-label">{props.label}</span>
-      <span className="tile-value">
-        {props.value}
-        {props.unit !== undefined && <span className="tile-unit"> {props.unit}</span>}
-      </span>
+    <div
+      className="progress"
+      role="progressbar"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(percent)}
+    >
+      <div className="progress-fill" style={{ width: `${percent}%` }} />
     </div>
   )
+}
+
+function TrendCard({
+  title,
+  unit,
+  colour,
+  values,
+  times,
+  baseline
+}: {
+  readonly title: string
+  readonly unit: string
+  readonly colour: string
+  readonly values: readonly number[]
+  readonly times: readonly number[]
+  readonly baseline: number | null
+}): JSX.Element {
+  const series = useMemo<Series[]>(() => {
+    const lines: Series[] = [{ label: title, colour, values }]
+    if (baseline !== null && values.length > 0) {
+      lines.push({
+        label: 'resting',
+        colour: 'rgba(0,0,0,.1)',
+        values: values.map(() => baseline)
+      })
+    }
+    return lines
+  }, [title, colour, values, baseline])
+
+  const latest = values[values.length - 1]
+
+  return (
+    <div className="stat-card">
+      <div className="chart-head" style={{ color: 'var(--ink-soft)' }}>
+        <h3 style={{ fontSize: 14 }}>{title}</h3>
+        {/* Named, not just shown: on a scrolling window the number at the top right could be
+            read as the maximum or the average unless it says which it is. */}
+        <span className="num">
+          <span className="chart-current-label">current</span>{' '}
+          {latest === undefined ? '—' : formatNumber(latest)} {unit}
+        </span>
+      </div>
+      {/*
+        Elapsed seconds, not wall clock. `xIsTime` treats the axis as epoch seconds and renders
+        fragments of the time of day — ":46.520" — which tells a therapist nothing about how far
+        into the session they are.
+      */}
+      <LineChart
+        x={times}
+        series={series}
+        height={150}
+        showLegend={false}
+        showPoints
+        formatX={(seconds) => formatClock(seconds * 1000)}
+      />
+    </div>
+  )
+}
+
+function useElapsed(startedAtMs: number | null, running: boolean): number {
+  const [now, setNow] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (!running || startedAtMs === null) return
+    setNow(Date.now())
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [running, startedAtMs])
+
+  return startedAtMs === null ? 0 : Math.max(0, now - startedAtMs)
 }

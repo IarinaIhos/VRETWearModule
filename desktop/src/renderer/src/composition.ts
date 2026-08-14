@@ -2,15 +2,21 @@ import type {
   AuthGateway,
   CommandChannel,
   LiveChannel,
+  NotesRepository,
   PatientRepository,
   PresenceMonitor,
+  SessionIndexWriter,
   SessionRepository
 } from '@application/ports'
 import { FirebaseAuthGateway } from '@infrastructure/firebase/FirebaseAuthGateway'
 import { FirestorePatientRepository } from '@infrastructure/firebase/FirestorePatientRepository'
 import { FirestoreSessionRepository } from '@infrastructure/firebase/FirestoreSessionRepository'
-import { RtdbCommandChannel } from '@infrastructure/firebase/RtdbCommandChannel'
+import {
+  RtdbCommandChannel,
+  RtdbSessionIndexWriter
+} from '@infrastructure/firebase/RtdbCommandChannel'
 import { RtdbLiveChannel } from '@infrastructure/firebase/RtdbLiveChannel'
+import { FirestoreNotesRepository } from '@infrastructure/firebase/FirestoreNotesRepository'
 import { RtdbPresenceMonitor } from '@infrastructure/firebase/RtdbPresenceMonitor'
 
 /**
@@ -27,6 +33,8 @@ export interface Dependencies {
   readonly live: LiveChannel
   readonly commands: CommandChannel
   readonly presence: PresenceMonitor
+  readonly notes: NotesRepository
+  readonly sessionIndex: SessionIndexWriter
 }
 
 let dependencies: Dependencies | null = null
@@ -38,7 +46,9 @@ export function deps(): Dependencies {
     sessions: new FirestoreSessionRepository(),
     live: new RtdbLiveChannel(),
     commands: new RtdbCommandChannel(),
-    presence: new RtdbPresenceMonitor()
+    presence: new RtdbPresenceMonitor(),
+    notes: new FirestoreNotesRepository(),
+    sessionIndex: new RtdbSessionIndexWriter()
   }
   return dependencies
 }

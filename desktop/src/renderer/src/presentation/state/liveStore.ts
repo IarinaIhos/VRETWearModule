@@ -1,9 +1,10 @@
 import { create } from 'zustand'
 
-import type { BiometricSample } from '@domain/biometrics'
+import type { Alert, BiometricSample } from '@domain/biometrics'
 import type { DevicePresence } from '@domain/clinic'
-import type { Command, PhoneCommandType } from '@domain/command'
+import type { Command, CommandType } from '@domain/command'
 import { appendToTrend, EMPTY_LIVE_SNAPSHOT, type LiveSnapshot } from '@domain/live'
+import type { Session } from '@domain/session'
 import type { Unsubscribe } from '@application/ports'
 import { deps } from '../../composition'
 
@@ -18,41 +19,89 @@ import { deps } from '../../composition'
  */
 interface LiveState {
   readonly sessionId: string | null
+  /**
+   * The session document, followed alongside the live channel.
+   *
+   * The live channel carries what is happening; the document carries what it is being judged
+   * against — the baseline written at calibration, and the start time the session clock counts
+   * from. Neither view is complete without the other.
+   */
+  readonly session: Session | null
   readonly snapshot: LiveSnapshot
   readonly trend: readonly BiometricSample[]
+  /**
+   * Every breach seen while this console has been watching, newest first.
+   *
+   * The live channel carries only the most recent one — it is overwritten like everything else
+   * there — so a therapist who looked away would lose the earlier breaches entirely. Keeping
+   * them here means the panel can show what has happened, not just what is happening.
+   */
+  readonly alerts: readonly Alert[]
   readonly connectedAtMs: number | null
   readonly commands: readonly Command[]
   readonly presence: DevicePresence | null
   readonly commandError: string | null
 
-  readonly watch: (sessionId: string, therapistId: string) => void
+  /**
+   * Presence is watched for the whole signed-in session, not only while a live view is open:
+   * the header reports it everywhere, and a therapist should learn the phone died before they
+   * walk a patient into a headset.
+   */
+  readonly watchPresence: (therapistId: string) => void
+  readonly watch: (sessionId: string) => void
   readonly stopWatching: () => void
-  readonly send: (type: PhoneCommandType, therapistId: string) => Promise<void>
+  /**
+   * Sign-out teardown, which `stopWatching` deliberately is not.
+   *
+   * Presence survives leaving a live view because it belongs to the therapist rather than the
+   * session — but it does not survive the therapist leaving. This is the only place that
+   * unsubscribes it.
+   */
+  readonly reset: () => void
+  /**
+   * Any command type, phone or VR.
+   *
+   * The channel stamps the right `target` from the type itself, so the console never has to
+   * decide which device a command is for — and cannot address one to the wrong consumer.
+   */
+  readonly send: (type: CommandType, therapistId: string) => Promise<void>
 }
 
 let liveSubscription: Unsubscribe | null = null
 let commandSubscription: Unsubscribe | null = null
 let presenceSubscription: Unsubscribe | null = null
+let sessionSubscription: Unsubscribe | null = null
 
 export const useLiveStore = create<LiveState>((set, get) => ({
   sessionId: null,
+  session: null,
   snapshot: EMPTY_LIVE_SNAPSHOT,
   trend: [],
+  alerts: [],
   connectedAtMs: null,
   commands: [],
   presence: null,
   commandError: null,
 
-  watch: (sessionId, therapistId) => {
+  watchPresence: (therapistId) => {
+    presenceSubscription?.()
+    presenceSubscription = deps().presence.observeForTherapist(therapistId, (presence) =>
+      set({ presence })
+    )
+  },
+
+  watch: (sessionId) => {
     if (get().sessionId === sessionId) return
-    unsubscribeAll()
+    unsubscribeSession()
 
     set({
       sessionId,
+      session: null,
       snapshot: EMPTY_LIVE_SNAPSHOT,
       // Cleared rather than carried over: a trend from a different session on the same chart
       // would be a fabrication.
       trend: [],
+      alerts: [],
       commands: [],
       commandError: null,
       connectedAtMs: Date.now()
@@ -64,22 +113,41 @@ export const useLiveStore = create<LiveState>((set, get) => ({
         trend:
           snapshot.sample === null
             ? state.trend
-            : appendToTrend(state.trend, snapshot.sample)
+            : appendToTrend(state.trend, snapshot.sample),
+        // The channel republishes on every field change, so the same breach arrives many times.
+        // Keyed on its timestamp, which is when it fired rather than when it was received.
+        alerts: accumulate(state.alerts, snapshot.lastAlert)
       }))
     })
 
     commandSubscription = deps().commands.observe(sessionId, (commands) => set({ commands }))
-    presenceSubscription = deps().presence.observeForTherapist(therapistId, (presence) =>
-      set({ presence })
-    )
+    sessionSubscription = deps().sessions.observe(sessionId, (session) => set({ session }))
   },
 
   stopWatching: () => {
-    unsubscribeAll()
+    unsubscribeSession()
     set({
       sessionId: null,
+      session: null,
       snapshot: EMPTY_LIVE_SNAPSHOT,
       trend: [],
+      alerts: [],
+      commands: [],
+      commandError: null,
+      connectedAtMs: null
+    })
+  },
+
+  reset: () => {
+    unsubscribeSession()
+    presenceSubscription?.()
+    presenceSubscription = null
+    set({
+      sessionId: null,
+      session: null,
+      snapshot: EMPTY_LIVE_SNAPSHOT,
+      trend: [],
+      alerts: [],
       commands: [],
       presence: null,
       commandError: null,
@@ -108,11 +176,21 @@ export const useLiveStore = create<LiveState>((set, get) => ({
   }
 }))
 
-function unsubscribeAll(): void {
+/** Newest first, and never the same breach twice. */
+function accumulate(existing: readonly Alert[], latest: Alert | null): readonly Alert[] {
+  if (latest === null || latest.level === 'NONE') return existing
+  if (existing.some((a) => a.timestampMs === latest.timestampMs && a.metric === latest.metric)) {
+    return existing
+  }
+  return [latest, ...existing]
+}
+
+/** Presence deliberately survives this — it belongs to the signed-in therapist, not a session. */
+function unsubscribeSession(): void {
   liveSubscription?.()
   commandSubscription?.()
-  presenceSubscription?.()
+  sessionSubscription?.()
   liveSubscription = null
   commandSubscription = null
-  presenceSubscription = null
+  sessionSubscription = null
 }

@@ -125,23 +125,45 @@ class SessionRepositoryImpl(
         }
     }
 
+    /**
+     * Narrated step by step, because every call it makes can fail by doing nothing.
+     *
+     * The connect, the channel open and the tracker start each return early and silently when
+     * they believe the work is already done, and each awaits a Wearable API with no timeout.
+     * With no logging between them, a start that silently stopped partway was indistinguishable
+     * from one that never ran - the watch simply kept displaying whatever state it was already
+     * in while the phone collected nothing for two minutes and reported an empty capture.
+     *
+     * These lines are what turn that into a locatable fault. They are cheap: five entries per
+     * session start, none of them in a loop.
+     */
     override suspend fun startSession() {
         transitionLock.withLock {
-            if (_sessionState.value == SessionState.Active) return
+            if (_sessionState.value == SessionState.Active) {
+                Log.i(TAG, "startSession ignored - already active")
+                return
+            }
             try {
+                Log.i(TAG, "startSession: resolving phone node")
                 val nodeId = resolvePhoneNode()
                 // Calibration's ECG tracker must be gone before continuous ones start.
                 calibrationJob?.cancelAndJoin()
                 sensorDataSource.stopAll()
                 channelDataSource.closeEcgChannel()
 
+                Log.i(TAG, "startSession: connecting to the health service")
                 sensorDataSource.connect()
                 serviceController.start()
+
+                Log.i(TAG, "startSession: opening the PPG channel to $nodeId")
                 channelDataSource.openPpgChannel(nodeId)
                 launchStreams(nodeId)
+
+                Log.i(TAG, "startSession: starting the PPG and HR trackers")
                 sensorDataSource.startPpg()
                 sensorDataSource.startHr()
                 setState(SessionState.Active)
+                Log.i(TAG, "startSession: active and streaming")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

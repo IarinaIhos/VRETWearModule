@@ -1,89 +1,95 @@
-import type { PhoneCommandType } from './command'
 import type { SessionStatus } from './session'
 
 /**
- * Which session controls are legal, given the phase the session is actually in.
+ * Where a session has got to, and therefore what the therapist may do next.
  *
- * Encoded here rather than in the buttons because it is a rule about the session, not about the
- * user interface. The watch enforces the same transitions; the console mirroring them means a
- * therapist is never offered an action that will be refused, which is the difference between a
- * disabled control and an unexplained failure.
+ * A session is a sequence, not a panel of buttons: explain, calibrate, review the baseline,
+ * run, finish. At every point exactly one or two things make sense, and offering the rest
+ * greyed out only invites a clinician to wonder what they did wrong.
  *
- * READY exists as a distinct phase because calibration and the session cannot overlap —
- * calibration holds a tracker the continuous session trackers will not run alongside.
+ * `status` alone cannot tell these apart, because a deliberately abandoned calibration and a
+ * completed session both end up `stopped`. What separates them is what the session has to show
+ * for itself — a baseline, and a summary.
  */
-export interface ControlAvailability {
-  readonly calibrate: boolean
-  readonly start: boolean
-  readonly pause: boolean
-  readonly resume: boolean
-  readonly stop: boolean
+export type Stage =
+  /** Nothing has happened yet. The patient needs a resting baseline before anything else. */
+  | 'explain'
+  /** A capture is running and must not be interrupted by anything except abandoning it. */
+  | 'calibrating'
+  /** A baseline exists. The session can start, or the capture can be redone. */
+  | 'calibrated'
+  /** The capture was stopped before it produced a baseline. Only a retry makes sense. */
+  | 'calibration-abandoned'
+  | 'running'
+  | 'paused'
+  /** Finished and recorded. Everything else lives in the report. */
+  | 'finished'
+
+export interface SessionSnapshotForStage {
+  readonly status: SessionStatus | null
+  readonly hasBaseline: boolean
+  readonly hasSummary: boolean
 }
 
-const NONE: ControlAvailability = {
-  calibrate: false,
-  start: false,
-  pause: false,
-  resume: false,
-  stop: false
-}
-
-export function controlsFor(status: SessionStatus | null): ControlAvailability {
-  switch (status) {
-    // No phase published yet: the phone has bound but has not reported. Calibration is the only
-    // sensible opening move.
-    case null:
-    case 'created':
-      return { ...NONE, calibrate: true }
-
-    // A capture is running and must not be interrupted by another command; stopping is still
-    // allowed because a therapist must always be able to end things.
+export function stageOf(session: SessionSnapshotForStage): Stage {
+  switch (session.status) {
     case 'calibrating':
-      return { ...NONE, stop: true }
-
-    // Calibrated. Recalibration stays available - a capture taken while the patient was
-    // restless is worth redoing before it becomes the baseline for everything that follows.
-    case 'ready':
-      return { ...NONE, calibrate: true, start: true }
-
+      return 'calibrating'
     case 'active':
-      return { ...NONE, pause: true, stop: true }
-
+      return 'running'
     case 'paused':
-      return { ...NONE, resume: true, stop: true }
-
-    /*
-     * Finished, or failed. Calibration is offered and starting is not, deliberately.
-     *
-     * The relay's pipeline survives a stop — the phone can calibrate again immediately, and
-     * `beginCalibration` guards only against a capture already running. But a baseline belongs
-     * to one session: it is written to the session document when calibration completes, so a
-     * session started from here on the previous recording's baseline would have no baseline of
-     * its own, and every threshold in it would be measured against numbers stored elsewhere.
-     *
-     * Offering only calibration makes the correct path the available one.
-     */
+      return 'paused'
+    case 'ready':
+      // READY is only reached by a capture that produced a usable baseline. If the document
+      // somehow lacks one, treating it as calibrated would offer a Start that cannot work.
+      return session.hasBaseline ? 'calibrated' : 'explain'
     case 'stopped':
-    case 'aborted':
-      return { ...NONE, calibrate: true }
+      if (session.hasSummary) return 'finished'
+      // A baseline but no summary: calibrated, then stopped before the session began. The
+      // baseline is still good, so starting is legitimate.
+      return session.hasBaseline ? 'calibrated' : 'calibration-abandoned'
 
+    case 'aborted':
+      if (session.hasSummary) return 'finished'
+      /*
+       * Never 'calibrated', even when a baseline is present.
+       *
+       * `aborted` is the phone's ERROR phase, which is what a failed capture produces — and a
+       * baseline on the document at that point belongs to an *earlier*, successful attempt.
+       * Reading it as "calibrated" would show a stale baseline as though it were this one's,
+       * and offer a session the phone would refuse to start: its own calibration profile was
+       * cleared when the failed capture began.
+       */
+      return 'calibration-abandoned'
+    case 'created':
+    case null:
     default:
-      return NONE
+      return 'explain'
   }
 }
 
-export const CONTROL_COMMANDS: Readonly<Record<keyof ControlAvailability, PhoneCommandType>> = {
-  calibrate: 'CALIBRATE',
-  start: 'START',
-  pause: 'PAUSE',
-  resume: 'RESUME',
-  stop: 'STOP'
+/**
+ * Whether the console may navigate away.
+ *
+ * Once a session is under way the therapist is operating an instrument, not browsing records.
+ * Wandering back to the caseload mid-exposure is never the intent, and the phone would keep
+ * recording regardless — so the way out is to stop the session, deliberately.
+ */
+export function isLocked(stage: Stage): boolean {
+  return stage === 'calibrating' || stage === 'running' || stage === 'paused'
 }
 
-export const CONTROL_LABELS: Readonly<Record<keyof ControlAvailability, string>> = {
-  calibrate: 'Start calibration',
-  start: 'Start session',
-  pause: 'Pause',
-  resume: 'Resume',
-  stop: 'Stop session'
+/** Whether the elapsed clock should be running, and therefore shown at all. */
+export function hasSessionClock(stage: Stage): boolean {
+  return stage === 'running' || stage === 'paused'
+}
+
+export const STAGE_LABELS: Readonly<Record<Stage, string>> = {
+  explain: 'not started',
+  calibrating: 'calibrating',
+  calibrated: 'ready',
+  'calibration-abandoned': 'calibration stopped',
+  running: 'active',
+  paused: 'paused',
+  finished: 'finished'
 }

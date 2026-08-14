@@ -12,7 +12,15 @@ export default defineConfig({
     plugins: [externalizeDepsPlugin()]
   },
   preload: {
-    plugins: [externalizeDepsPlugin()]
+    plugins: [externalizeDepsPlugin()],
+    build: {
+      rollupOptions: {
+        // A sandboxed preload must be CommonJS — Electron will not load an ES module there.
+        // With "type": "module" in package.json a .js file would be treated as ESM, so the
+        // extension has to be .cjs for Node to read it the way Electron needs.
+        output: { format: 'cjs', entryFileNames: 'index.cjs' }
+      }
+    }
   },
   renderer: {
     resolve: {

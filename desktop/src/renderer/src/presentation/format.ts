@@ -14,6 +14,22 @@ export function formatDateTime(ms: number): string {
   })
 }
 
+export function formatDate(ms: number): string {
+  if (ms === 0) return '—'
+  return new Date(ms).toLocaleDateString(undefined, {
+    day: '2-digit',
+    month: 'short'
+  })
+}
+
+/** Elapsed time on the session clock, as a note or a duration reads it. */
+export function formatClock(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000))
+  const minutes = Math.floor(total / 60)
+  const seconds = total % 60
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
+
 export function formatDuration(ms: number): string {
   if (ms <= 0) return '—'
   const totalSeconds = Math.round(ms / 1000)

@@ -98,9 +98,13 @@ class WearChannelDataSource(private val context: Context) : ChannelDataSource {
 
         suspend fun open(nodeId: String) {
             mutex.withLock {
-                if (channel != null) return@withLock
+                if (channel != null) {
+                    Log.d(TAG, "Channel $path is already open - reusing it")
+                    return@withLock
+                }
                 try {
                     val client = Wearable.getChannelClient(context)
+                    Log.d(TAG, "Opening channel $path to $nodeId")
                     val opened = client.openChannel(nodeId, path).await()
                     channel = opened
                     stream = client.getOutputStream(opened).await()

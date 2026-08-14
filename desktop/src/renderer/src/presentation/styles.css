@@ -1,429 +1,531 @@
 /*
- * Base styling for the console.
- *
- * Dark by default: a therapist watches this alongside a patient in a dimmed treatment room, and
- * a white field at full brightness is the wrong thing to sit behind for an hour.
+ * VRET console design tokens.
  */
 
 :root {
-  --bg: #101418;
-  --surface: #182029;
-  --surface-raised: #1f2933;
-  --border: #2b3743;
-  --text: #e6edf3;
-  --text-muted: #8b9aa8;
-  --accent: #4aa8ff;
-  --danger: #ff6b6b;
+  --cream: #fcf6e9;
+  --cream-sunk: #f5eddc;
+  --paper: #ffffff;
 
-  color-scheme: dark;
-  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
-  font-size: 15px;
-  line-height: 1.5;
+  --ink: #10275e;
+  --ink-soft: #4a5c86;
+  --ink-faint: #8492ae;
+
+  --blue: #1d4fd7;
+  --blue-deep: #16307e;
+  --sky: #5aa9f0;
+  --sky-soft: #bddcfa;
+  --sky-mist: #e4f0fd;
+
+  --amber: #e07a2c;
+  --amber-soft: #fbe8d5;
+  --amber-ink: #351703;
+  --red: #d93b30;
+  --red-soft: #fbe0dd;
+  --green: #1e8e60;
+  --green-soft: #d8f0e5;
+
+  --line: #e3d9c4;
+  --line-strong: #cfc2a6;
+
+  --session-bg: #1e4bb5;
+  --session-ink: #ffffff;
+  --session-surface: #5aa9f0;
+  --session-surface-raised: rgba(255, 255, 255, 0.22);
+  --session-line: rgba(255, 255, 255, 0.2);
+  --session-soft: rgba(255, 255, 255, 0.82);
+
+  --r-sm: 8px;
+  --r-md: 14px;
+  --r-lg: 32px;
+  --r-pill: 999px;
+
+  --shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+
+  color-scheme: light;
 }
 
 * {
   box-sizing: border-box;
 }
 
+html, body, #root {
+  height: 100%;
+  overflow: hidden;
+}
+
 body {
   margin: 0;
-  min-height: 100vh;
-  background: var(--bg);
-  color: var(--text);
+  background: var(--session-bg);
+  color: var(--session-ink);
+  font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
 }
 
-.centered {
-  min-height: 100vh;
+h1, h2, h3 { margin: 0; }
+h2 { font-size: 24px; font-weight: 700; }
+h3 { font-size: 18px; font-weight: 600; }
+
+.tiny { font-size: 12.5px; }
+.muted { opacity: 0.8; }
+.num { font-variant-numeric: tabular-nums; }
+
+.cluster { display: flex; gap: 12px; align-items: center; }
+.stack { display: flex; flex-direction: column; gap: 16px; }
+
+/* ---------- Dashboard Layout ---------- */
+
+.session-ground {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: 24px 40px;
+}
+
+.dashboard-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 32px;
+}
+
+.dashboard-main {
+  flex: 1;
   display: grid;
-  place-items: center;
-  padding: 32px;
+  grid-template-columns: 320px 1fr;
+  gap: 24px;
+  min-height: 0; /* Important for nested scrolls */
 }
 
-.card {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: 32px;
-  min-width: 360px;
+/* Sidebar Columns */
+.sidebar {
   display: flex;
   flex-direction: column;
   gap: 20px;
 }
 
-h1 {
-  margin: 0;
-  font-size: 24px;
-  font-weight: 600;
-}
-
-.muted {
-  margin: 4px 0 0;
-  color: var(--text-muted);
-}
-
-.mono {
-  font-family: ui-monospace, 'Cascadia Code', 'Consolas', monospace;
-  font-size: 13px;
-}
-
-label {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-label span {
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-input {
-  background: var(--surface-raised);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 10px 12px;
-  color: var(--text);
-  font: inherit;
-}
-
-input:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-button {
-  background: var(--accent);
-  border: none;
-  border-radius: 8px;
-  padding: 11px 16px;
-  color: #04121f;
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-button:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.error {
-  margin: 0;
-  color: var(--danger);
-  font-size: 14px;
-}
-
-.facts {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 8px 20px;
-  margin: 0;
-}
-
-.facts dt {
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-.facts dd {
-  margin: 0;
-}
-
-/* ---- Application shell ---- */
-
-.shell {
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-}
-
-.topbar {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  padding: 12px 24px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-}
-
-.brand {
-  font-weight: 700;
-  letter-spacing: 0.08em;
-}
-
-.spacer {
-  flex: 1;
-}
-
-.content {
-  flex: 1;
+.dash-panel {
+  background: var(--session-surface);
+  border-radius: var(--r-lg);
   padding: 24px;
-  max-width: 1100px;
-  width: 100%;
-  margin: 0 auto;
+  color: var(--session-ink);
 }
 
-.panel {
+.dash-panel.alert-box {
+  background: #e67e22;
+}
+
+.dash-panel h3 {
+  margin-bottom: 16px;
+  font-size: 18px;
+}
+
+/* Intensity Control */
+.intensity-ctrl {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 12px;
+}
+
+.intensity-btn {
+  background: transparent;
+  border: none;
+  color: white;
+  font-size: 24px;
+  cursor: pointer;
+  padding: 0 10px;
+}
+
+/* Alerts */
+.alert-pill {
+  background: white;
+  height: 44px;
+  border-radius: var(--r-pill);
+  margin-bottom: 12px;
+}
+
+/* Main Content area */
+.main-content {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 24px;
+  min-height: 0;
 }
 
-.panel-head {
+.stats-container {
+  flex: 1;
+  background: var(--session-surface);
+  border-radius: var(--r-lg);
+  padding: 24px;
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
+  flex-direction: column;
+  min-height: 0;
 }
 
-.panel-head h2 {
-  margin: 4px 0 0;
+.stats-grid {
+  flex: 1;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  padding-right: 8px;
+}
+
+/* Scrollbar styling */
+.stats-grid::-webkit-scrollbar {
+  width: 6px;
+}
+.stats-grid::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+}
+.stats-grid::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.3);
+  border-radius: 10px;
+}
+
+.stat-card {
+  background: white;
+  border-radius: var(--r-lg);
+  padding: 16px;
+  color: var(--ink);
+  min-height: 200px;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Buttons */
+.btn {
+  border-radius: var(--r-pill);
+  padding: 10px 24px;
+  font-weight: 700;
+  border: none;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn.white { background: white; color: var(--blue-deep); }
+.btn.stop { background: var(--red); color: white; }
+
+.live-values {
+  display: grid;
+  place-items: center;
+  height: 100%;
   font-size: 20px;
+  font-weight: 600;
+  color: var(--blue-deep);
 }
 
-h3 {
-  margin: 12px 0 0;
-  font-size: 15px;
-  color: var(--text-muted);
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+.video-placeholder {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  font-size: 20px;
+  font-weight: 600;
 }
 
-.small {
-  font-size: 12px;
-}
+/* ---------- Alerts panel ---------- */
 
-button.ghost,
-button.link {
-  background: none;
-  color: var(--text-muted);
-  padding: 4px 0;
-  font-weight: 500;
-}
-
-button.ghost {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 12px;
-}
-
-button.ghost:hover,
-button.link:hover {
-  color: var(--text);
-}
-
-/* ---- Lists ---- */
-
-.rows {
-  list-style: none;
-  margin: 0;
-  padding: 0;
+/* Bounded, so a long run of breaches scrolls inside the panel instead of pushing the
+   sidebar down and shoving the video and notes off screen. */
+.alert-list {
+  max-height: 190px;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  padding-right: 4px;
+}
+.alert-list::-webkit-scrollbar {
+  width: 7px;
+}
+.alert-list::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.45);
+  border-radius: 10px;
 }
 
-.row {
-  width: 100%;
+/* The breach and what to do about it on one line, not stacked. */
+.alert-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  text-align: left;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 14px 16px;
-  color: var(--text);
-  font-weight: 400;
+  gap: 10px;
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  padding: 8px 10px;
 }
-
-.row:hover {
-  background: var(--surface-raised);
-  border-color: var(--accent);
-}
-
-.row-main,
-.row-side {
+.alert-text {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+}
+.alert-text strong {
+  display: block;
+}
+.alert-actions {
+  display: flex;
+  gap: 6px;
+  flex: none;
+}
+.alert-actions .btn {
+  padding: 5px 12px;
+  font-size: 11.5px;
 }
 
-.row-side {
-  align-items: flex-end;
+/* The intensity control is two buttons and a number — it does not need a quarter of the rail. */
+.dash-panel.compact {
+  padding: 14px 20px;
+}
+.dash-panel.compact h3 {
+  margin-bottom: 6px;
+}
+.dash-panel.compact .intensity-ctrl {
+  margin-top: 4px;
 }
 
-/* ---- Tiles ---- */
+/* Chart cards hold their size while the line moves inside them. A card that grows with its
+   data makes the whole dashboard shift every second. */
+.stat-card {
+  min-height: 0;
+  height: 240px;
+  overflow: hidden;
+}
 
-.tiles {
+/* ---------- Live numeric readout ---------- */
+
+/*
+ * Four values on one card, centred in equal quarters.
+ *
+ * These sit on an already-white card, so the tiles drop their own borders and background —
+ * a box drawn inside a box of the same colour is a line that means nothing. Alignment does the
+ * separating instead.
+ */
+.now-grid {
+  flex: 1;
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: 1fr 1fr;
+  gap: 4px;
+  align-items: center;
+  justify-items: center;
+  text-align: center;
+}
+.now-grid .tile {
+  background: transparent;
+  border: none;
+  padding: 6px 4px;
+  width: 100%;
+}
+.now-grid .tile .lab {
+  display: block;
+  margin-bottom: 2px;
+}
+.now-grid .tile .val {
+  font-size: 30px;
+  line-height: 1.1;
+}
+.now-grid .tile .delta {
+  display: block;
+  margin-top: 2px;
+}
+
+/* ---------- Scrolling ---------- */
+
+/*
+ * Everything that scrolls, scrolls without showing a bar.
+ *
+ * The console is a full-window application rather than a document, and a scrollbar appearing
+ * down the side of a dashboard reads as a page that has overflowed rather than a panel with
+ * more in it. Scrolling itself is untouched — wheel, trackpad, keyboard and drag all work; only
+ * the furniture is gone.
+ *
+ * The one deliberate exception is the report's per-chart tracks, which keep their bars: there
+ * the bar is the only sign that a chart continues past its edge.
+ */
+.session-ground,
+.setup-ground,
+.content,
+.stats-grid,
+.alert-list,
+.main-content,
+.sidebar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.session-ground::-webkit-scrollbar,
+.setup-ground::-webkit-scrollbar,
+.content::-webkit-scrollbar,
+.stats-grid::-webkit-scrollbar,
+.alert-list::-webkit-scrollbar,
+.main-content::-webkit-scrollbar,
+.sidebar::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* The dashboard still scrolls when a window is too short to hold it. */
+.session-ground {
+  overflow-y: auto;
+}
+.sidebar {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+/* ---------- Sidebar proportions ---------- */
+
+/*
+ * Two alerts visible, the rest behind a scroll.
+ *
+ * A therapist acts on the newest breach; the earlier ones are context they go looking for. Two
+ * rows is enough to show that more exist without the panel claiming space the video needs.
+ */
+.alert-list {
+  max-height: 128px;
+}
+
+/* The video is the panel that benefits from size — a VR view in a letterbox tells nobody
+   anything. Given the rail's spare height at a true 16:9. */
+.dash-panel.grow {
+  padding: 16px 20px;
+}
+.video-placeholder {
+  aspect-ratio: 16 / 9;
+  min-height: 200px;
+  border-radius: var(--r-md);
+  background: rgba(0, 0, 0, 0.18);
+}
+
+/* Notes are written far more often than they are re-read here — the composer matters, the
+   history behind it does not need to be long. The full list is in the report. */
+.notes-panel {
+  padding: 16px 20px;
+  flex: none;
+}
+.notes-panel h3 {
+  margin-bottom: 10px;
+}
+.notes-list {
+  max-height: 84px;
+  overflow-y: auto;
+  margin-top: 8px;
+  scrollbar-width: none;
+}
+.notes-list::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---------- Sidebar density ---------- */
+
+/*
+ * The rail has to end level with the charts beside it.
+ *
+ * Four panels at document spacing run longer than two rows of charts, and the mismatch reads as
+ * a mistake rather than a layout. Everything here is tightened so the two columns finish
+ * together — the panels lose padding, not content.
+ */
+.sidebar {
   gap: 12px;
 }
+.dash-panel {
+  padding: 16px 18px;
+}
+.dash-panel h3 {
+  margin-bottom: 10px;
+  font-size: 16px;
+}
+.dash-panel.compact {
+  padding: 12px 18px;
+}
+.dash-panel.compact .intensity-ctrl {
+  margin-top: 0;
+}
 
-.tile {
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 14px 16px;
-  display: flex;
-  flex-direction: column;
+.alert-list {
+  max-height: 112px;
   gap: 6px;
 }
-
-.tile-warn {
-  border-color: var(--danger);
+.alert-row {
+  padding: 6px 8px;
+  gap: 8px;
+}
+.alert-actions .btn {
+  padding: 4px 11px;
+  font-size: 11px;
 }
 
-.tile-label {
-  color: var(--text-muted);
-  font-size: 12px;
+.notes-panel {
+  padding: 14px 18px;
+}
+.notes-list {
+  max-height: 58px;
+}
+
+/* Keeps its shape but yields height to the rail rather than forcing it. */
+.video-placeholder {
+  min-height: 140px;
+}
+
+/* The four live values have to sit inside a fixed card without the last row clipping. */
+.now-grid .tile {
+  padding: 2px 4px;
+}
+.now-grid .tile .val {
+  font-size: 26px;
+}
+.now-grid .tile .lab {
+  font-size: 9.5px;
+}
+
+/* ---------- Fitting the dashboard to one screen ---------- */
+
+/*
+ * The whole session view has to sit in the window without scrolling.
+ *
+ * A therapist glances at this while attending to a patient; anything below the fold may as well
+ * not be rendered. Every measurement here is a reduction, not a rearrangement — the panels keep
+ * what they show and give up the space around it.
+ */
+.session-ground {
+  padding: 16px 28px 20px;
+}
+.dashboard-header {
+  margin-bottom: 16px;
+}
+.dashboard-main {
+  gap: 16px;
+}
+.main-content {
+  gap: 14px;
+}
+.stats-container {
+  padding: 16px;
+}
+.stats-grid {
+  gap: 14px;
+}
+.stat-card {
+  height: auto;
+  min-height: 0;
+  padding: 12px 14px;
+}
+
+/* Says what the number is, quietly. */
+.chart-current-label {
+  font-size: 10px;
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.07em;
+  opacity: 0.7;
+  font-weight: 700;
 }
 
-.tile-value {
-  font-size: 22px;
-  font-weight: 600;
+/* The live readout shrinks with everything else rather than clipping its last row. */
+.now-grid .tile .val {
+  font-size: 23px;
 }
-
-/* ---- Tables ---- */
-
-.grid {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 14px;
-}
-
-.grid th,
-.grid td {
-  text-align: left;
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--border);
-}
-
-.grid th {
-  color: var(--text-muted);
-  font-weight: 500;
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-/* ---- Tags ---- */
-
-.tag {
-  display: inline-block;
-  padding: 2px 9px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  font-size: 12px;
-  color: var(--text-muted);
-  text-transform: lowercase;
-}
-
-.tag-active,
-.tag-elevated {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.tag-stopped {
-  border-color: #3f8f5f;
-  color: #6fd39a;
-}
-
-.tag-aborted,
-.tag-high {
-  border-color: var(--danger);
-  color: var(--danger);
-}
-
-/* ---- Navigation ---- */
-
-.nav {
-  display: flex;
-  gap: 4px;
-  margin-left: 20px;
-}
-
-.navlink {
-  background: none;
-  border: none;
-  border-radius: 8px;
-  padding: 6px 12px;
-  color: var(--text-muted);
-  font-weight: 500;
-}
-
-.navlink-on {
-  background: var(--surface-raised);
-  color: var(--text);
-}
-
-/* ---- Live view ---- */
-
-.tile-unit {
-  font-size: 13px;
-  font-weight: 400;
-  color: var(--text-muted);
-}
-
-.banner {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 14px 16px;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-}
-
-.banner-danger,
-.banner-high {
-  border-color: var(--danger);
-  background: rgba(255, 107, 107, 0.08);
-}
-
-.banner-elevated {
-  border-color: #d9a441;
-  background: rgba(217, 164, 65, 0.08);
-}
-
-/* ---- Session controls ---- */
-
-.controls {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.control-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-button.danger {
-  background: var(--danger);
-  color: #2a0808;
-}
-
-.chart {
-  width: 100%;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 8px;
-}
-
-/* uPlot ships light-theme defaults; these pull it into the console's palette. */
-.u-legend {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.u-legend .u-marker {
-  border-radius: 2px;
+.now-grid .tile .delta {
+  font-size: 11px;
 }

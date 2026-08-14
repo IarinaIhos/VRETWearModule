@@ -1,6 +1,13 @@
 import type { Command, CommandType } from '@domain/command'
-import type { DevicePresence, Patient, Therapist } from '@domain/clinic'
+import type {
+  DevicePresence,
+  Patient,
+  PatientDraft,
+  PatientIdentity,
+  Therapist
+} from '@domain/clinic'
 import type { LiveSnapshot } from '@domain/live'
+import type { PatientNote, SessionNote } from '@domain/note'
 import type { Session, SessionReport } from '@domain/session'
 
 /**
@@ -24,9 +31,46 @@ export interface AuthGateway {
   signOut(): Promise<void>
 }
 
+/**
+ * What came of creating a patient.
+ *
+ * The two documents cannot be written atomically — the rule guarding an identity asks the
+ * database who owns the patient, and in a batched write that question is answered against the
+ * state before the batch, where the patient does not exist yet. So the identity is written
+ * second, and can fail on its own.
+ *
+ * Reported as a value rather than thrown, because the outcome is not a failure: the patient
+ * exists and must appear in the caseload. Throwing would hide a created record behind an error,
+ * and a clinician who believes nothing was saved adds the same patient twice.
+ */
+export interface PatientCreated {
+  readonly patient: Patient
+  /** Null when the identity was stored, or when the draft carried none to store. */
+  readonly identityProblem: string | null
+}
+
 export interface PatientRepository {
   listForTherapist(therapistId: string): Promise<readonly Patient[]>
+  /**
+   * Creates the patient, and their identity record when one was given.
+   *
+   * Returns the stored patient rather than an id: the caller has a list on screen that must
+   * include the new record immediately, and rebuilding it from the draft would mean the
+   * presentation layer guessing at fields — status, timestamps — that the store decides.
+   *
+   * Throws only when the patient itself could not be written, which is the one case where
+   * nothing was created.
+   */
+  create(draft: PatientDraft, therapistId: string): Promise<PatientCreated>
   observe(patientId: string, listener: (patient: Patient | null) => void): Unsubscribe
+  /**
+   * Reads the identifying record.
+   *
+   * A separate call on purpose: identity is never fetched alongside clinical data, so an
+   * ordinary day's work — patient list, session history, live view — causes no personal data
+   * to leave the database at all. Returns null when no identity document exists.
+   */
+  loadIdentity(patientId: string): Promise<PatientIdentity | null>
 }
 
 export interface SessionRepository {
@@ -59,9 +103,52 @@ export interface LiveChannel {
   observe(sessionId: string, listener: (snapshot: LiveSnapshot) => void): Unsubscribe
 }
 
+/**
+ * The ownership mirror the Realtime Database rules authorise against.
+ *
+ * RTDB rules cannot read Firestore, so `sessionIndex/{sessionId}` is what says who a session
+ * belongs to. Whoever creates a session must write it: the phone does so when it binds, but a
+ * console that creates a session and immediately issues a command would otherwise have that
+ * command denied for a session the rules have never heard of. Both write the same shape, so
+ * whichever arrives first is correct and the second is a no-op.
+ */
+export interface SessionIndexWriter {
+  register(sessionId: string, therapistId: string, patientId: string): Promise<void>
+}
+
 export interface CommandChannel {
   issue(sessionId: string, type: CommandType, issuedBy: string): Promise<string>
   observe(sessionId: string, listener: (commands: readonly Command[]) => void): Unsubscribe
+}
+
+/**
+ * Notes are written the moment they are typed, never held until the session stops.
+ *
+ * A session that ends badly, or a console that closes, is exactly when the notes matter most
+ * and exactly when unsaved ones would be lost. Firestore's offline queue covers a network drop,
+ * so a note taken with no signal still lands.
+ */
+export interface NotesRepository {
+  observePatientNotes(
+    patientId: string,
+    listener: (notes: readonly PatientNote[]) => void
+  ): Unsubscribe
+  addPatientNote(
+    patientId: string,
+    text: string,
+    author: { readonly id: string; readonly name: string }
+  ): Promise<void>
+
+  observeSessionNotes(
+    sessionId: string,
+    listener: (notes: readonly SessionNote[]) => void
+  ): Unsubscribe
+  addSessionNote(
+    sessionId: string,
+    text: string,
+    elapsedMs: number | null,
+    author: { readonly id: string; readonly name: string }
+  ): Promise<void>
 }
 
 export interface PresenceMonitor {

@@ -1,6 +1,6 @@
-import { onValue, push, ref, serverTimestamp, set } from 'firebase/database'
+import { onValue, push, ref, serverTimestamp, set, update } from 'firebase/database'
 
-import type { CommandChannel, Unsubscribe } from '@application/ports'
+import type { CommandChannel, SessionIndexWriter, Unsubscribe } from '@application/ports'
 import {
   COMMAND_STATUSES,
   targetFor,
@@ -12,6 +12,23 @@ import {
 import { realtimeDatabase } from './firebase'
 
 const COMMANDS = 'commands'
+const SESSION_INDEX = 'sessionIndex'
+
+/**
+ * Writes the ownership mirror so commands and live traffic for a session are authorised.
+ *
+ * Deliberately does not set `active`: whether a session is running is the phone's business —
+ * it is the only component that knows — and claiming otherwise from here would make the flag
+ * lie the moment a therapist created a session and walked away.
+ */
+export class RtdbSessionIndexWriter implements SessionIndexWriter {
+  async register(sessionId: string, therapistId: string, patientId: string): Promise<void> {
+    await update(ref(realtimeDatabase(), `${SESSION_INDEX}/${sessionId}`), {
+      therapistId,
+      patientId
+    })
+  }
+}
 
 /**
  * Issues commands and watches what became of them.
@@ -25,13 +42,17 @@ export class RtdbCommandChannel implements CommandChannel {
   async issue(sessionId: string, type: CommandType, issuedBy: string): Promise<string> {
     const node = push(ref(realtimeDatabase(), `${COMMANDS}/${sessionId}`))
 
-    await set(node, {
-      target: targetFor(type),
-      type,
-      status: 'pending' satisfies CommandStatus,
-      issuedAt: serverTimestamp(),
-      issuedBy
-    })
+    try {
+      await set(node, {
+        target: targetFor(type),
+        type,
+        status: 'pending' satisfies CommandStatus,
+        issuedAt: serverTimestamp(),
+        issuedBy
+      })
+    } catch (error) {
+      throw new Error(friendlyMessage(error))
+    }
 
     if (node.key === null) throw new Error('Realtime Database returned no key for the command')
     return node.key
@@ -41,9 +62,35 @@ export class RtdbCommandChannel implements CommandChannel {
     return onValue(
       ref(realtimeDatabase(), `${COMMANDS}/${sessionId}`),
       (snapshot) => listener(toCommands(snapshot.val())),
-      () => listener([])
+      (error) => {
+        // An empty list reads as "no commands issued", which is what a healthy new session looks
+        // like. A refused read looks identical from the outside, so it has to say so here.
+        console.error(`Command subscription failed for session ${sessionId}`, error)
+        listener([])
+      }
     )
   }
+}
+
+/**
+ * Names the one cause a therapist can do something about.
+ *
+ * The rule on `commands/{sessionId}` authorises against `sessionIndex/{sessionId}/therapistId`,
+ * so a command is refused when that mirror is missing — which happens when neither the console
+ * nor the phone managed to write it. Reported as `PERMISSION_DENIED`, it reads as an account
+ * problem and sends the therapist to check their credentials, which are fine. Saying which
+ * record is missing points at the phone, where the answer actually is.
+ */
+function friendlyMessage(error: unknown): string {
+  const text = error instanceof Error ? error.message : String(error)
+  if (/permission[_ ]denied/i.test(text)) {
+    return (
+      'The Realtime Database refused the command. This session has no ownership record in ' +
+      '`sessionIndex`, which is written by whichever of the console or the phone reaches the ' +
+      'database first. Check the phone is running and signed in as you, then try again.'
+    )
+  }
+  return text === '' ? 'Could not send the command.' : text
 }
 
 function toCommands(value: unknown): readonly Command[] {

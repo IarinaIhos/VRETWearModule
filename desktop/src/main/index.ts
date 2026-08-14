@@ -1,5 +1,42 @@
-import { app, shell, BrowserWindow } from 'electron'
+import { app, shell, BrowserWindow, session } from 'electron'
 import { join } from 'path'
+
+const isDev = process.env['ELECTRON_RENDERER_URL'] !== undefined
+
+/**
+ * Firebase's endpoints, and nothing else.
+ *
+ * Applied as a response header rather than a meta tag so it can differ between development and
+ * the packaged app. The production policy admits no remote scripts at all; in development Vite
+ * serves the renderer and needs its own inline scripts and an HMR socket, so refusing them
+ * would simply mean the app does not run.
+ */
+function contentSecurityPolicy(): string {
+  const firebase = [
+    'https://*.googleapis.com',
+    'https://*.firebaseio.com',
+    'wss://*.firebaseio.com',
+    'https://*.firebasedatabase.app',
+    'wss://*.firebasedatabase.app',
+    'https://securetoken.googleapis.com',
+    'https://identitytoolkit.googleapis.com'
+  ].join(' ')
+
+  const script = isDev ? "'self' 'unsafe-inline' 'unsafe-eval'" : "'self'"
+  const connect = isDev ? `'self' ws://localhost:* http://localhost:* ${firebase}` : `'self' ${firebase}`
+
+  return [
+    "default-src 'self'",
+    `script-src ${script}`,
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "font-src 'self' data:",
+    `connect-src ${connect}`,
+    "frame-src 'none'",
+    "object-src 'none'",
+    "base-uri 'none'"
+  ].join('; ')
+}
 
 /**
  * The main process owns the window and nothing else.
@@ -19,7 +56,7 @@ function createWindow(): void {
     autoHideMenuBar: true,
     backgroundColor: '#101418',
     webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
+      preload: join(__dirname, '../preload/index.cjs'),
 
       // Electron's reputation for insecurity comes from applications that leave these at the
       // permissive end. A therapist workstation handling Article 9 health data should not.
@@ -48,6 +85,15 @@ function createWindow(): void {
 }
 
 void app.whenReady().then(() => {
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [contentSecurityPolicy()]
+      }
+    })
+  })
+
   createWindow()
 
   app.on('activate', () => {

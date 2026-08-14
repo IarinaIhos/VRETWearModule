@@ -75,7 +75,12 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
      */
     override suspend fun connect() {
         trackerLock.withLock {
-            if (healthTrackingService != null) return
+            // Logged: an already-connected service is the ordinary case, but silence here made
+            // it impossible to tell a reused connection from one that never happened.
+            if (healthTrackingService != null) {
+                Log.d(TAG, "connect: reusing the existing health service connection")
+                return
+            }
             val pending = CompletableDeferred<Unit>()
             connectionResult = pending
             val service = HealthTrackingService(connectionListener, context)
@@ -110,7 +115,12 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
     override suspend fun startPpg() {
         trackerLock.withLock {
             val service = requireService()
-            if (ppgTracker != null) return
+            // A live tracker means no listener is attached this time round, so nothing will
+            // stream. Silent, that is indistinguishable from a sensor producing no signal.
+            if (ppgTracker != null) {
+                Log.w(TAG, "startPpg: a PPG tracker is already registered - not re-attaching")
+                return
+            }
             if (ecgTracker != null) fail(SensorError.ConcurrentTracker)
 
             // PPG_GREEN is a dedicated single-channel tracker whose data is keyed by

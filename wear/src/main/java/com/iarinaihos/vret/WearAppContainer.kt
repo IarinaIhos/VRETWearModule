@@ -11,6 +11,9 @@ import com.iarinaihos.vret.data.sensor.SensorDataSource
 import com.iarinaihos.vret.domain.repository.SessionRepository
 import com.iarinaihos.vret.domain.repository.SessionRepositoryImpl
 import com.iarinaihos.vret.service.WearForegroundServiceController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * One repository per process. The activity and the command listener service both need the
@@ -18,6 +21,25 @@ import com.iarinaihos.vret.service.WearForegroundServiceController
  * that nothing was driving and never left "WAITING".
  */
 object WearAppContainer {
+
+    /**
+     * Where commands from the phone are carried out.
+     *
+     * It belongs to the process, not to the component that received the message.
+     * `WearableListenerService` is destroyed within moments of `onMessageReceived` returning —
+     * it is built for handlers that finish immediately — so a coroutine launched on a
+     * service-owned scope is cancelled while it is still working. Starting a session is not an
+     * immediate handler: it discovers the phone node, connects to the health service and opens
+     * a channel, each an awaited round trip.
+     *
+     * The cancellation that caused was invisible. `CancellationException` is rethrown rather
+     * than treated as a failure — correctly, since a cancelled coroutine has not failed — so
+     * nothing was logged, no error state was published, and the watch went on displaying
+     * whatever it showed before while the phone recorded two minutes of nothing.
+     *
+     * Never cancelled: a session outlives every component that can ask for one.
+     */
+    val commandScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
     private var sessionRepository: SessionRepository? = null

@@ -1,6 +1,6 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app'
 import { getAuth, type Auth } from 'firebase/auth'
-import { getDatabase, type Database } from 'firebase/database'
+import { forceWebSockets, getDatabase, type Database } from 'firebase/database'
 import { getFirestore, type Firestore } from 'firebase/firestore'
 
 /**
@@ -41,6 +41,28 @@ function services(): NonNullable<typeof cached> {
     appId: required('VITE_FIREBASE_APP_ID'),
     databaseURL: required('VITE_FIREBASE_DATABASE_URL')
   })
+
+  /*
+   * Websockets only, for the Realtime Database.
+   *
+   * Its client does not speak one protocol. Alongside the websocket it keeps a long-polling
+   * transport, and that transport is not an XHR — it works by injecting a `<script>` element
+   * pointing at the database host, which the content security policy judges under `script-src`
+   * rather than `connect-src`. Admitting Firebase's endpoints as somewhere this application may
+   * *connect* therefore does not admit them as somewhere it may load *code from*, and the
+   * policy correctly refused: `Refused to load the script 'https://…firebasedatabase.app…'`.
+   *
+   * The failure that produced was silent and total. Every subscription stayed empty and every
+   * write hung unresolved, so the console reported no relay phone, an empty live channel and a
+   * session it could not register — three unrelated-looking faults with one cause, none of them
+   * naming it.
+   *
+   * Fixed here rather than by widening `script-src`, because the alternative is granting a
+   * renderer that handles Article 9 health data permission to execute remote code, in order to
+   * enable a fallback that exists for browsers this application does not run in. The websocket
+   * is the transport this was always meant to use; this only stops it shopping for another.
+   */
+  forceWebSockets()
 
   cached = {
     app,

@@ -1,86 +1,162 @@
 import { commandAvailability, type DevicePresence } from '@domain/clinic'
-import { hasTimedOut, isInFlight, type Command } from '@domain/command'
-import {
-  CONTROL_COMMANDS,
-  CONTROL_LABELS,
-  controlsFor,
-  type ControlAvailability
-} from '@domain/controls'
-import type { SessionStatus } from '@domain/session'
+import { hasTimedOut, isInFlight, type Command, type PhoneCommandType } from '@domain/command'
+import type { Stage } from '@domain/controls'
 
 interface Props {
-  readonly status: SessionStatus | null
+  readonly stage: Stage
   readonly presence: DevicePresence | null
   readonly commands: readonly Command[]
   readonly error: string | null
-  readonly onSend: (control: keyof ControlAvailability) => void
+  readonly onSend: (type: PhoneCommandType) => void
 }
 
 /**
- * Every clinical action, on the desktop.
+ * The controls for one stage of a session, and nothing else.
  *
- * The phone is a relay that nobody touches, so this is the only surface a therapist uses during
- * a session. Two things gate each button: whether the transition is legal for the current phase,
- * and whether the relay can actually carry it out. A control that is offered and then silently
- * does nothing is worse than one that is visibly unavailable with a reason.
+ * Each stage offers only what makes sense there. A row of five buttons with four disabled tells
+ * a therapist nothing except that the console is complicated; showing the one or two real
+ * choices tells them what to do next.
+ *
+ * The buttons alone, so they can sit beside the stage they act on.
+ *
+ * Placing them in the header keeps the decision next to the state it follows from — a therapist
+ * reads "calibrating", and the one thing they can do about it is right there.
  */
-export function SessionControls({
-  status,
+export function SessionActions({
+  stage,
   presence,
   commands,
-  error,
   onSend
-}: Props): JSX.Element {
-  const available = controlsFor(status)
+}: Omit<Props, 'error'>): JSX.Element {
   const relay = commandAvailability(presence)
+  const latest = commands[commands.length - 1]
+  const pending = latest !== undefined && isInFlight(latest) ? latest : null
+  const busy = pending !== null || !relay.allowed
 
+  return (
+    <div className="cluster">
+        {stage === 'explain' && (
+          <button type="button" className="btn go" disabled={busy} onClick={() => onSend('CALIBRATE')}>
+            Begin calibration
+          </button>
+        )}
+
+        {/* Mid-capture the only honest control is abandoning it. */}
+        {stage === 'calibrating' && (
+          <button type="button" className="btn stop" disabled={pending !== null} onClick={() => onSend('STOP')}>
+            Stop calibration
+          </button>
+        )}
+
+        {stage === 'calibrated' && (
+          <>
+            <button type="button" className="btn go" disabled={busy} onClick={() => onSend('START')}>
+              Begin session
+            </button>
+            <button type="button" className="btn quiet" disabled={busy} onClick={() => onSend('CALIBRATE')}>
+              Restart calibration
+            </button>
+          </>
+        )}
+
+        {/* Abandoned before it produced a baseline, so there is nothing to start from. */}
+        {stage === 'calibration-abandoned' && (
+          <button type="button" className="btn go" disabled={busy} onClick={() => onSend('CALIBRATE')}>
+            Restart calibration
+          </button>
+        )}
+
+        {stage === 'running' && (
+          <>
+            {/* White rather than muted: pausing is a real clinical action taken mid-exposure,
+                and on the blue dashboard the muted treatment reads as unavailable. */}
+            <button type="button" className="btn white" disabled={busy} onClick={() => onSend('PAUSE')}>
+              Pause
+            </button>
+            <button type="button" className="btn stop" disabled={busy} onClick={() => onSend('STOP')}>
+              Stop session
+            </button>
+          </>
+        )}
+
+        {stage === 'paused' && (
+          <>
+            <button type="button" className="btn white" disabled={busy} onClick={() => onSend('RESUME')}>
+              Resume
+            </button>
+            <button type="button" className="btn stop" disabled={busy} onClick={() => onSend('STOP')}>
+              Stop session
+            </button>
+          </>
+        )}
+    </div>
+  )
+}
+
+/**
+ * What became of the last command, and whether the relay can carry the next one.
+ *
+ * Separate from the buttons because it belongs in the body of the screen rather than the
+ * header — it is something to read, not something to press.
+ */
+export function SessionFeedback({
+  presence,
+  commands,
+  error
+}: Omit<Props, 'stage' | 'onSend'>): JSX.Element | null {
+  const relay = commandAvailability(presence)
   const latest = commands[commands.length - 1]
   const pending = latest !== undefined && isInFlight(latest) ? latest : null
   const failed = latest !== undefined && latest.status === 'failed' ? latest : null
   const unanswered = pending !== null && hasTimedOut(pending, Date.now())
 
-  return (
-    <div className="controls">
-      <div className="control-row">
-        {(Object.keys(CONTROL_COMMANDS) as (keyof ControlAvailability)[]).map((control) => (
-          <button
-            key={control}
-            type="button"
-            className={control === 'stop' ? 'danger' : undefined}
-            disabled={!available[control] || !relay.allowed || pending !== null}
-            onClick={() => onSend(control)}
-          >
-            {CONTROL_LABELS[control]}
-          </button>
-        ))}
-      </div>
+  const nothingToSay =
+    relay.reason === null && error === null && pending === null && failed === null
+  if (nothingToSay) return null
 
-      {!relay.allowed && relay.reason !== null && (
-        <p className="banner banner-danger">
-          {relay.reason} Session controls are unavailable until this is resolved.
-        </p>
+  return (
+    <div className="stack" style={{ gap: 10 }}>
+      {relay.reason !== null && (
+        <div className={relay.allowed ? 'banner warn' : 'banner crit'}>
+          <div>
+            <strong>{relay.reason}</strong>
+            {relay.allowed
+              ? 'If the phone is running, this usually clears within half a minute.'
+              : 'Controls stay unavailable until the relay can carry a command.'}
+          </div>
+        </div>
       )}
 
-      {error !== null && <p className="error">{error}</p>}
+      {error !== null && (
+        <div className="banner crit">
+          <div>
+            <strong>{error}</strong>
+          </div>
+        </div>
+      )}
 
       {pending !== null && !unanswered && (
-        <p className="muted small">
-          {pending.type} sent, waiting for the phone to acknowledge…
-        </p>
+        <p className="tiny muted">Sent {pending.type.toLowerCase()} — waiting for the phone…</p>
       )}
 
       {unanswered && (
-        <p className="banner banner-danger">
-          {/* The distinction §8.3 exists for: not "it failed" but "nobody answered". */}
-          The phone has not responded to {pending?.type}. It may be offline or unable to reach
-          the watch — the command was written but never claimed.
-        </p>
+        <div className="banner crit">
+          <div>
+            {/* The distinction §8.3 exists for: not "it failed" but "nobody answered". */}
+            <strong>The phone has not responded.</strong>
+            The command was written but never claimed. The phone may be offline or unable to
+            reach the watch.
+          </div>
+        </div>
       )}
 
       {failed !== null && (
-        <p className="banner banner-danger">
-          {failed.type} failed: {failed.error ?? 'no reason given'}
-        </p>
+        <div className="banner crit">
+          <div>
+            <strong>{failed.type.toLowerCase()} failed</strong>
+            {failed.error ?? 'No reason given.'}
+          </div>
+        </div>
       )}
     </div>
   )

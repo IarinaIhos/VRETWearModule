@@ -33,19 +33,47 @@ export class RtdbPresenceMonitor implements PresenceMonitor {
         presenceUnsubscribe = null
 
         if (typeof deviceId !== 'string' || deviceId === '') {
-          // No phone has ever bound to this therapist. Distinct from "the phone is offline",
-          // and the console says so rather than implying a device exists that is merely quiet.
+          /*
+           * No phone has ever bound to this therapist. Distinct from "the phone is offline",
+           * and the console says so rather than implying a device exists that is merely quiet.
+           *
+           * Logged because this branch and a refused presence read produce the identical
+           * "no relay" banner from opposite causes — a missing pointer means the phone never
+           * recorded itself, a refused read means it did and this console cannot see it. Told
+           * apart only here, they are the difference between looking at the phone and looking
+           * at the rules.
+           */
+          console.warn(
+            `No relay device recorded on therapists/${therapistId}. The phone writes this ` +
+              `field when it signs in; without it the console has no presence node to watch.`
+          )
           listener(null)
           return
         }
 
+        console.info(`Watching relay presence for device ${deviceId}`)
+
         presenceUnsubscribe = onValue(
           ref(realtimeDatabase(), `${PRESENCE}/${deviceId}`),
           (presenceSnapshot) => listener(toPresence(deviceId, presenceSnapshot.val())),
-          () => listener(null)
+          (error) => {
+            /*
+             * Logged, because null is about to claim something this does not know.
+             *
+             * The console renders a null presence as "no relay phone has reported in" — a
+             * statement about the phone. A refused read is a statement about this console: the
+             * presence rules authorise on `therapistId`, so being denied means the node belongs
+             * to somebody else, which is the opposite of nobody having reported in.
+             */
+            console.error(`Presence subscription failed for device ${deviceId}`, error)
+            listener(null)
+          }
         )
       },
-      () => listener(null)
+      (error) => {
+        console.error('Could not read the therapist record to find the relay device', error)
+        listener(null)
+      }
     )
 
     return () => {

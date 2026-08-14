@@ -2,6 +2,9 @@ import { create } from 'zustand'
 
 import type { Therapist } from '@domain/clinic'
 import { deps } from '../../composition'
+import { useClinicStore } from './clinicStore'
+import { useLiveStore } from './liveStore'
+import { useNotesStore } from './notesStore'
 
 /**
  * Authentication view model.
@@ -31,6 +34,15 @@ export const useAuthStore = create<AuthState>((set) => ({
   start: () => {
     try {
       deps().auth.observeTherapist((therapist) => {
+        /*
+         * Clearing here rather than inside `signOut` is deliberate: this observer sees every way
+         * a session can end, including the ones no button was pressed for — a revoked account,
+         * an expired refresh token, a sign-out performed on another window of the same profile.
+         * Tying the teardown to the button would leave a clinical record on screen in exactly
+         * the cases where the credentials to read it have already gone.
+         */
+        if (therapist === null) clearClinicalState()
+
         set(
           therapist === null
             ? { status: 'signedOut', therapist: null }
@@ -60,7 +72,34 @@ export const useAuthStore = create<AuthState>((set) => ({
     }
   },
 
+  /**
+   * A sign-out that fails must say so.
+   *
+   * Firebase clears the local session before it reaches the network, so this rarely throws — but
+   * when it does, swallowing it would leave a clinician believing they had signed out of a
+   * console still showing a patient record.
+   */
   signOut: async () => {
-    await deps().auth.signOut()
+    set({ isBusy: true })
+    try {
+      await deps().auth.signOut()
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : 'Could not sign out.' })
+    } finally {
+      set({ isBusy: false })
+    }
   }
 }))
+
+/**
+ * Empties every store holding patient data and stops every listener reading it.
+ *
+ * Listed explicitly rather than looped over: each of these is a store that knows how to take
+ * itself apart, and a registry of resettable stores would hide the one thing worth being able
+ * to check by eye — that nothing carrying clinical data was left off the list.
+ */
+function clearClinicalState(): void {
+  useClinicStore.getState().reset()
+  useLiveStore.getState().reset()
+  useNotesStore.getState().reset()
+}

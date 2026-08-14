@@ -10,15 +10,9 @@ import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.WearableListenerService
 import com.iarinaihos.vret.WearAppContainer
 import com.iarinaihos.vret.presentation.MainActivity
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 class WearCommandListenerService : WearableListenerService() {
-
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val repository by lazy { WearAppContainer.getSessionRepository(this) }
 
@@ -33,7 +27,15 @@ class WearCommandListenerService : WearableListenerService() {
         // that service is running the session continues with the screen off.
         if (command in SENSOR_COMMANDS) bringAppToForeground()
 
-        scope.launch {
+        /*
+         * Launched on the process scope, not one owned by this service.
+         *
+         * Android destroys a `WearableListenerService` almost as soon as this method returns,
+         * and a scope cancelled in `onDestroy` takes the half-finished command down with it.
+         * STOP survived that because it completes in milliseconds; START did not, which is why
+         * the watch would acknowledge a calibration and then stream nothing.
+         */
+        WearAppContainer.commandScope.launch {
             when (command) {
                 CMD_CALIBRATE -> repository.beginCalibration()
                 CMD_START -> repository.startSession()
@@ -91,11 +93,6 @@ class WearCommandListenerService : WearableListenerService() {
             .setAutoCancel(true)
             .build()
         manager.notify(CALIBRATION_NOTIFICATION_ID, notification)
-    }
-
-    override fun onDestroy() {
-        scope.cancel()
-        super.onDestroy()
     }
 
     companion object {
