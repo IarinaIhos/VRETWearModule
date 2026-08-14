@@ -102,7 +102,14 @@ class LiveSessionPublisher {
                     "alertLevel" to sample.alertLevel.name,
                     "quality" to sample.signalQuality,
                     "beats" to sample.beatCount,
-                    "reliable" to sample.isReliable
+                    "reliable" to sample.isReliable,
+                    // Published live, not just recorded: a therapist has to be able to tell a
+                    // held estimate from a measured one while the session is running, which is
+                    // the only time it can change what they do.
+                    "confidence" to sample.confidence,
+                    // Negative means "no accelerometer data", which RTDB cannot express as an
+                    // absent key inside a map it overwrites wholesale.
+                    "motion" to (sample.motionLevel ?: -1.0)
                 ),
                 "updatedAt" to ServerValue.TIMESTAMP
             )
@@ -147,7 +154,8 @@ class LiveSessionPublisher {
                 "value" to alert.value,
                 "baseline" to alert.baseline,
                 "level" to alert.level.name,
-                "actions" to alert.suggestedActions.map { it.name }
+                "actions" to alert.suggestedActions.map { it.name },
+                "held" to alert.held
             )
         )
     }

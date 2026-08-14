@@ -23,24 +23,46 @@ class MessageDataSourceImpl(private val context: Context) : MessageDataSource {
     override fun getStateStream(): Flow<String> = _stateStream.asSharedFlow()
     override fun getSensorErrorStream(): Flow<String> = _sensorErrorStream.asSharedFlow()
 
+    /**
+     * Names the node it sent to.
+     *
+     * "Sent command START" on its own is not evidence the watch heard anything: the call
+     * succeeds whenever the message reaches *a* node, so a stale or wrong node id produces an
+     * indistinguishable success. Recording the destination is what lets that be compared
+     * against the node the watch believes it is.
+     */
     override suspend fun sendCommand(watchNodeId: String, command: String) {
         try {
             Wearable.getMessageClient(context)
                 .sendMessage(watchNodeId, PATH_COMMAND, command.toByteArray(Charsets.UTF_8))
                 .await()
-            Log.d(TAG, "Sent command $command")
+            Log.d(TAG, "Sent command $command to node $watchNodeId")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to send command $command: ${e.message}")
+            Log.e(TAG, "Failed to send command $command to node $watchNodeId: ${e.message}")
         }
     }
 
+    /**
+     * Reports every candidate, not just the chosen one.
+     *
+     * `firstOrNull` over the capability's nodes is a silent coin-toss when more than one node
+     * advertises it — a second watch, or a stale registration that has not yet expired. The
+     * chosen node then receives commands the real watch never sees, and every log on both sides
+     * looks healthy. If this ever prints more than one node, that ambiguity is the bug.
+     */
     override suspend fun discoverWatchNodeId(): String? = try {
-        Wearable.getCapabilityClient(context)
+        val nodes = Wearable.getCapabilityClient(context)
             .getCapability(WATCH_CAPABILITY, CapabilityClient.FILTER_REACHABLE)
             .await()
             .nodes
-            .firstOrNull()
-            ?.id
+
+        val chosen = nodes.firstOrNull()
+        Log.i(
+            TAG,
+            "Watch discovery: ${nodes.size} reachable node(s) with '$WATCH_CAPABILITY' " +
+                "[${nodes.joinToString { "${it.displayName}/${it.id}" }}] -> chose ${chosen?.id}"
+        )
+        chosen?.id
     } catch (e: Exception) {
         Log.e(TAG, "Watch discovery failed: ${e.message}")
         null

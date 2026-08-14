@@ -82,7 +82,10 @@ class CalibrationRepositoryImpl : CalibrationRepository {
         Log.i(
             TAG,
             "PPG baseline detection: ${green.size} samples at $samplingHz Hz, " +
-                "${detection.peakIndices.size} beats, ${rrIntervals.size} plausible intervals, " +
+                "${detection.peakIndices.size} beats, " +
+                "${detection.intervalsBeforeMalik.size} plausible intervals, " +
+                "${detection.rejectedByMalik} rejected as artefacts, " +
+                "${rrIntervals.size} usable, " +
                 "quality %.0f%%".format(detection.signalQuality * 100)
         )
 
@@ -132,6 +135,12 @@ class CalibrationRepositoryImpl : CalibrationRepository {
             beatCount = detection.peakIndices.size,
             samplingHz = samplingHz,
             timestampMs = System.currentTimeMillis()
+        ).copy(
+            // Gap-aware, so a baseline is never built from a difference spanning a removed beat.
+            // The baseline is the reference every session threshold is judged against, which
+            // makes it the worst possible place to let one artefact through.
+            baselineRmssd = HrvMetrics.rmssd(detection.series),
+            baselinePnn50 = HrvMetrics.pnn50(detection.series)
         )
         Log.i(TAG, "Baseline established from PPG: ${_calibrationProfile.value}")
         return true
@@ -150,12 +159,14 @@ class CalibrationRepositoryImpl : CalibrationRepository {
         val mean = green.average()
         val min = green.min()
         val max = green.max()
+        // Parenthesised: without it `.format` applies only to the final literal, which carries
+        // no placeholder, and the log prints "mean=%.0f" instead of the value.
         Log.i(
             TAG,
-            "PPG green: ${green.size} samples, min=$min max=$max mean=%.0f, " +
+            ("PPG green: ${green.size} samples, min=$min max=$max mean=%.0f, " +
                 "peak-to-peak=${max - min}, distinct=${green.distinct().size}, " +
-                "statusEntries=${greenStatus.size} statusValues=${greenStatus.distinct().take(5)}"
-                    .format(mean)
+                "statusEntries=${greenStatus.size} " +
+                "statusValues=${greenStatus.distinct().take(5)}").format(mean)
         )
         val middle = green.size / 2
         Log.i(

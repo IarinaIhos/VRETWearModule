@@ -11,6 +11,7 @@ interface SensorDataSource {
     fun getPpgFlow(): Flow<PpgPacket>
     fun getHrFlow(): Flow<HrPacket>
     fun getEcgFlow(): Flow<EcgPacket>
+    fun getAccelFlow(): Flow<AccelPacket>
 
     /** Suspends until the Health Tracking Service is connected. Throws [SensorException]. */
     suspend fun connect()
@@ -29,6 +30,15 @@ interface SensorDataSource {
     suspend fun startPpg()
 
     suspend fun startHr()
+
+    /**
+     * Runs alongside PPG for the whole session.
+     *
+     * Not a clinical signal: it exists to say how much the wrist was moving while each PPG
+     * window was captured, so a window corrupted by movement can be down-weighted instead of
+     * being read as a physiological change.
+     */
+    suspend fun startAccel()
 
     /**
      * Asks the active trackers to deliver whatever they are holding.
@@ -54,6 +64,30 @@ data class PpgPacket(
     /** Per-sample GREEN_STATUS. Green drives HRV, so bad samples must be maskable downstream. */
     val greenStatus: List<Int> = emptyList()
 )
+
+/**
+ * A batch of wrist acceleration, shaped deliberately like [PpgPacket].
+ *
+ * Same batch envelope — `timestampMs`, `endTimestampMs`, parallel per-sample lists — so the
+ * phone can spread its samples across the reported interval with exactly the code that already
+ * timestamps PPG. Alignment between the two streams is what the whole motion-weighting scheme
+ * rests on, and it is far easier to trust when both sides use one implementation than when two
+ * similar ones have to be kept in agreement.
+ *
+ * Axes are transported raw. Their scale is device-specific, so converting to g is the phone's
+ * job, where the reference can be configured and logged rather than compiled in on the watch.
+ */
+@Serializable
+data class AccelPacket(
+    val timestampMs: Long,
+    val endTimestampMs: Long,
+    val x: List<Int>,
+    val y: List<Int>,
+    val z: List<Int>
+) {
+    /** Shortest axis length, so a truncated batch cannot index past the end of another axis. */
+    val sampleCount: Int get() = minOf(x.size, y.size, z.size)
+}
 
 @Serializable
 data class HrPacket(

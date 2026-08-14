@@ -1,0 +1,149 @@
+--------- beginning of main
+08-14 17:45:46.193 12609 12609 I VRET    : Watch discovery: 1 reachable node(s) with 'vret_watch_app' [Galaxy Watch5 Pro (5K0R)/3ce2c152] -> chose 3ce2c152
+08-14 17:45:54.649 12609 12753 I VRET    : Live node removed for 7JwOW0VTRqfvPmAAa05P
+08-14 17:45:54.933 12609 12753 I VRET    : sessionIndex written for 1o5MAUZ6QhlEsL1cfpJd
+08-14 17:45:54.937 12609 12753 I VRET    : Listening for commands on 1o5MAUZ6QhlEsL1cfpJd
+08-14 17:45:54.939 12609 12753 I VRET    : Bound to session 1o5MAUZ6QhlEsL1cfpJd (patient kG1KofrLItJIR9usast9)
+08-14 17:45:56.900 12609 12753 I VRET    : Watch discovery: 1 reachable node(s) with 'vret_watch_app' [Galaxy Watch5 Pro (5K0R)/3ce2c152] -> chose 3ce2c152
+08-14 17:45:56.914 12609 12753 I VRET    : Command CALIBRATE completed
+08-14 17:45:56.936 12609 12753 D VRET    : Sent command START to node 3ce2c152
+08-14 17:45:59.393 12609 12687 D VRET    : Channel opened: /ppg
+08-14 17:45:59.491 12609 12753 D VRET    : Channel opened: /accel
+08-14 17:46:00.393 12609 12750 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:46:01.735 12609 12748 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:46:02.386 12609 12751 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:46:03.671 12609 12750 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:46:04.409 12609 12751 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:46:05.505 12609 12748 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:46:06.422 12609 12751 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:46:07.412 12609 12748 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:46:08.421 12609 12751 I VRET    : Watch HR: 69 bpm, status=1, ibi=[]
+08-14 17:46:10.328 12609 12751 I VRET    : Watch HR: 69 bpm, status=1, ibi=[]
+08-14 17:46:10.529 12609 12751 I VRET    : Watch HR: 69 bpm, status=1, ibi=[]
+08-14 17:46:11.419 12609 12748 I VRET    : Watch HR: 69 bpm, status=1, ibi=[]
+08-14 17:46:12.417 12609 12750 I VRET    : Watch HR: 69 bpm, status=1, ibi=[879]
+08-14 17:46:13.676 12609 12751 I VRET    : Watch HR: 69 bpm, status=1, ibi=[850]
+08-14 17:46:15.619 12609 12748 I VRET    : Watch HR: 69 bpm, status=1, ibi=[875, 868, 791]
+08-14 17:46:16.219 12609 12609 I VRET    : Watch discovery: 1 reachable node(s) with 'vret_watch_app' [Galaxy Watch5 Pro (5K0R)/3ce2c152] -> chose 3ce2c152
+08-14 17:46:18.053 12609 12748 I VRET    : Watch HR: 68 bpm, status=1, ibi=[806, 771]
+08-14 17:46:19.929 12609 12748 I VRET    : Watch HR: 67 bpm, status=1, ibi=[869, 955]
+08-14 17:46:22.323 12609 12748 I VRET    : Watch HR: 67 bpm, status=1, ibi=[928, 1002]
+08-14 17:46:24.782 12609 12751 I VRET    : Watch HR: 67 bpm, status=1, ibi=[995, 871]
+08-14 17:46:27.211 12609 12748 I VRET    : Watch HR: 67 bpm, status=1, ibi=[938, 868, 840, 904]
+08-14 17:46:28.548 12609 12751 I VRET    : Watch HR: 68 bpm, status=1, ibi=[916, 847]
+08-14 17:46:30.969 12609 12749 I VRET    : Watch HR: 69 bpm, status=1, ibi=[920, 885]
+08-14 17:46:33.363 12609 12749 I VRET    : Watch HR: 70 bpm, status=1, ibi=[853, 915, 856]
+08-14 17:46:35.292 12609 12749 I VRET    : Watch HR: 69 bpm, status=1, ibi=[777, 839]
+08-14 17:46:37.684 12609 12750 I VRET    : Watch HR: 68 bpm, status=1, ibi=[841, 868]
+08-14 17:46:40.689 12609 12750 I VRET    : Watch HR: 68 bpm, status=1, ibi=[913, 880, 881, 930]
+08-14 17:46:42.488 12609 12749 I VRET    : Watch HR: 67 bpm, status=1, ibi=[920, 886]
+08-14 17:46:44.891 12609 12750 I VRET    : Watch HR: 68 bpm, status=1, ibi=[911, 917, 874]
+08-14 17:46:46.246 12609 12609 I VRET    : Watch discovery: 1 reachable node(s) with 'vret_watch_app' [Galaxy Watch5 Pro (5K0R)/3ce2c152] -> chose 3ce2c152
+08-14 17:46:47.290 12609 12750 I VRET    : Watch HR: 68 bpm, status=1, ibi=[911, 863]
+08-14 17:46:49.213 12609 12749 I VRET    : Watch HR: 68 bpm, status=1, ibi=[911, 888, 854]
+08-14 17:46:52.089 12609 12749 I VRET    : Watch HR: 67 bpm, status=1, ibi=[897, 891, 841]
+08-14 17:46:54.517 12609 12749 I VRET    : Watch HR: 66 bpm, status=1, ibi=[913, 923]
+08-14 17:46:57.860 12609 12750 I VRET    : Watch HR: 55 bpm, status=1, ibi=[880, 956, 973, 862, 950]
+08-14 17:46:59.773 12609 12748 I VRET    : Watch HR: 58 bpm, status=1, ibi=[926, 863]
+08-14 17:47:03.126 12609 12750 I VRET    : Watch HR: 60 bpm, status=1, ibi=[900, 870, 820]
+08-14 17:47:05.049 12609 12748 I VRET    : Watch HR: 62 bpm, status=1, ibi=[834, 792, 776]
+08-14 17:47:08.411 12609 12748 I VRET    : Watch HR: 63 bpm, status=1, ibi=[907, 938]
+08-14 17:47:09.850 12609 12748 I VRET    : Watch HR: 64 bpm, status=1, ibi=[870, 956, 932]
+08-14 17:47:11.766 12609 12748 I VRET    : Watch HR: 65 bpm, status=1, ibi=[894, 969]
+08-14 17:47:16.092 12609 12750 I VRET    : Watch HR: 66 bpm, status=1, ibi=[982, 871, 942, 914, 831]
+08-14 17:47:16.262 12609 12609 I VRET    : Watch discovery: 1 reachable node(s) with 'vret_watch_app' [Galaxy Watch5 Pro (5K0R)/3ce2c152] -> chose 3ce2c152
+08-14 17:47:18.566 12609 12749 I VRET    : Watch HR: 67 bpm, status=1, ibi=[876, 933]
+08-14 17:47:20.406 12609 12750 I VRET    : Watch HR: 67 bpm, status=1, ibi=[857, 909]
+08-14 17:47:22.342 12609 12748 I VRET    : Watch HR: 67 bpm, status=1, ibi=[921, 791, 880]
+08-14 17:47:27.701 12609 12748 I VRET    : Watch HR: 68 bpm, status=1, ibi=[933, 893, 899, 889]
+08-14 17:47:28.622 12609 12748 I VRET    : Watch HR: 69 bpm, status=1, ibi=[831, 852, 863]
+08-14 17:47:30.971 12609 12748 I VRET    : Watch HR: 70 bpm, status=1, ibi=[877, 880]
+08-14 17:47:32.384 12609 12750 I VRET    : Watch HR: 71 bpm, status=1, ibi=[910, 841]
+08-14 17:47:35.298 12609 12749 I VRET    : Watch HR: 71 bpm, status=1, ibi=[786, 763, 747, 714]
+08-14 17:47:37.216 12609 12750 I VRET    : Watch HR: 69 bpm, status=1, ibi=[694, 665, 847]
+08-14 17:47:39.674 12609 12749 I VRET    : Watch HR: 68 bpm, status=1, ibi=[879, 903]
+08-14 17:47:42.497 12609 12749 I VRET    : Watch HR: 67 bpm, status=1, ibi=[931, 896]
+08-14 17:47:43.921 12609 12750 I VRET    : Watch HR: 67 bpm, status=1, ibi=[907, 939]
+08-14 17:47:45.852 12609 12748 I VRET    : Watch HR: 67 bpm, status=1, ibi=[930, 925, 928]
+08-14 17:47:46.302 12609 12609 I VRET    : Watch discovery: 1 reachable node(s) with 'vret_watch_app' [Galaxy Watch5 Pro (5K0R)/3ce2c152] -> chose 3ce2c152
+08-14 17:47:48.250 12609 12750 I VRET    : Watch HR: 67 bpm, status=1, ibi=[895, 855, 887]
+08-14 17:47:51.139 12609 12749 I VRET    : Watch HR: 66 bpm, status=1, ibi=[885, 849]
+08-14 17:47:53.538 12609 12749 I VRET    : Watch HR: 66 bpm, status=1, ibi=[900, 946, 904]
+08-14 17:47:55.969 12609 12748 I VRET    : Watch HR: 65 bpm, status=1, ibi=[945, 985, 934]
+08-14 17:47:57.268 12609 12749 D VRET    : Sent command STOP to node 3ce2c152
+08-14 17:47:57.269 12609 12749 I VRET    : PPG calibration captured 2888 samples over 115s (~25 Hz)
+08-14 17:47:57.297 12609 12749 I VRET    : PPG green: 2888 samples, min=2046880 max=2321017 mean=2111650, peak-to-peak=274137, distinct=2831, statusEntries=2888 statusValues=[0]
+08-14 17:47:57.298 12609 12749 I VRET    : PPG middle: 2107390, 2106003, 2104922, 2103975, 2103474, 2103449, 2103413, 2103287, 2103394, 2103826, 2104581, 2105394, 2106209, 2107321, 2108451, 2109646, 2110964, 2112361, 2113726, 2115247, 2116702, 2117127, 2115523, 2113898, 2112805, 2111895, 2111088, 2110707, 2110665, 2110974
+08-14 17:47:57.341 12609 12749 I VRET    : PPG baseline detection: 2888 samples at 25 Hz, 131 beats, 130 plausible intervals, quality 100%
+08-14 17:47:57.352 12609 12749 I VRET    : Baseline established from PPG: CalibrationProfile(baselineRmssd=54.78831709335924, baselineMeanRR=885.1692307692308, baselinePnn50=34.883720930232556, baselineSdnn=57.92025531997732, baselineHr=67, beatCount=131, samplingHz=25, timestampMs=1786718877350)
+08-14 17:47:57.600 12609 12687 D VRET    : Channel /ppg closed after 75 packets
+08-14 17:47:57.611 12609 12753 D VRET    : Channel /accel closed after 76 packets
+08-14 17:47:57.709 12609 12753 I VRET    : Watch HR: 66 bpm, status=1, ibi=[921, 960]
+08-14 17:47:58.037 12609 12687 I VRET    : Baseline written for 1o5MAUZ6QhlEsL1cfpJd
+08-14 17:48:02.055 12609 12687 D VRET    : Sent command START to node 3ce2c152
+08-14 17:48:02.059 12609 12687 I VRET    : Command START completed
+08-14 17:48:03.173 12609 12750 D VRET    : Channel opened: /ppg
+08-14 17:48:03.470 12609 12687 D VRET    : Channel opened: /accel
+08-14 17:48:03.744 12609 12751 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:48:05.521 12609 12751 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:48:06.010 12609 12750 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:48:06.059 12609 12751 I VRET    : Motion alignment: ppg=48 samples over 1884ms at 25Hz (period 40.0ms), accel=48 samples over 1884ms at 24.9Hz. A healthy capture has accel covering the full PPG span.
+08-14 17:48:06.060 12609 12751 I VRET    : Motion first window: level=0.0061g peak=0.0072g active=6%
+08-14 17:48:06.065 12609 12751 I VRET    : window t=1786718891248 motion=0.0061 consistency=0.000 intervals=0 rmssd=0.0 sdnn=0.0 w_motion=1.00 w_consistency=0.00 w_ratio=1.00 w_hrv=0.00 w_hr=1.00
+08-14 17:48:06.808 12609 12750 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:48:07.749 12609 12750 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:48:08.080 12609 12750 I VRET    : window t=1786718893271 motion=0.0065 consistency=1.159 intervals=3 rmssd=639.1 sdnn=447.3 w_motion=1.00 w_consistency=0.76 w_ratio=0.18 w_hrv=0.14 w_hr=1.00
+08-14 17:48:08.778 12609 12752 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:48:09.719 12609 12751 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:48:10.100 12609 12751 I VRET    : window t=1786718895282 motion=0.0068 consistency=1.031 intervals=5 rmssd=455.4 sdnn=375.4 w_motion=1.00 w_consistency=1.00 w_ratio=0.72 w_hrv=0.72 w_hr=1.00
+08-14 17:48:10.791 12609 12750 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:48:11.753 12609 12750 I VRET    : Watch HR: 0 bpm, status=0, ibi=[]
+08-14 17:48:12.122 12609 12750 I VRET    : window t=1786718897327 motion=0.0068 consistency=1.094 intervals=8 rmssd=344.1 sdnn=304.3 w_motion=1.00 w_consistency=1.00 w_ratio=0.92 w_hrv=0.92 w_hr=1.00
+08-14 17:48:12.818 12609 12750 I VRET    : Watch HR: 68 bpm, status=1, ibi=[]
+08-14 17:48:13.770 12609 12749 I VRET    : Watch HR: 68 bpm, status=1, ibi=[]
+08-14 17:48:14.143 12609 12749 I VRET    : window t=1786718899336 motion=0.0070 consistency=1.068 intervals=10 rmssd=304.7 sdnn=271.4 w_motion=1.00 w_consistency=1.00 w_ratio=0.94 w_hrv=0.94 w_hr=1.00
+08-14 17:48:14.771 12609 12750 I VRET    : Watch HR: 68 bpm, status=1, ibi=[]
+08-14 17:48:15.760 12609 12751 I VRET    : Watch HR: 68 bpm, status=1, ibi=[856]
+08-14 17:48:16.170 12609 12751 I VRET    : window t=1786718901368 motion=0.0070 consistency=1.048 intervals=12 rmssd=275.6 sdnn=247.7 w_motion=1.00 w_consistency=1.00 w_ratio=0.97 w_hrv=0.97 w_hr=1.00
+08-14 17:48:16.330 12609 12609 I VRET    : Watch discovery: 1 reachable node(s) with 'vret_watch_app' [Galaxy Watch5 Pro (5K0R)/3ce2c152] -> chose 3ce2c152
+08-14 17:48:17.101 12609 12750 I VRET    : Watch HR: 68 bpm, status=1, ibi=[851, 880]
+08-14 17:48:18.197 12609 12749 I VRET    : window t=1786718903384 motion=0.0069 consistency=1.035 intervals=14 rmssd=254.5 sdnn=229.6 w_motion=1.00 w_consistency=1.00 w_ratio=0.98 w_hrv=0.98 w_hr=1.00
+08-14 17:48:19.941 12609 12750 I VRET    : Watch HR: 68 bpm, status=1, ibi=[943, 912]
+08-14 17:48:20.228 12609 12752 I VRET    : window t=1786718905447 motion=0.0069 consistency=1.023 intervals=16 rmssd=238.9 sdnn=215.6 w_motion=1.00 w_consistency=1.00 w_ratio=0.98 w_hrv=0.98 w_hr=1.00
+08-14 17:48:21.863 12609 12750 I VRET    : Watch HR: 68 bpm, status=1, ibi=[971, 953]
+08-14 17:48:22.259 12609 12752 I VRET    : window t=1786718908071 motion=0.0070 consistency=1.016 intervals=18 rmssd=233.4 sdnn=211.5 w_motion=1.00 w_consistency=1.00 w_ratio=0.99 w_hrv=0.99 w_hr=1.00
+08-14 17:48:23.771 12609 12752 I VRET    : Watch HR: 67 bpm, status=1, ibi=[935, 1020]
+08-14 17:48:24.305 12609 12752 I VRET    : window t=1786718910096 motion=0.0071 consistency=1.061 intervals=21 rmssd=218.7 sdnn=199.7 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:26.171 12609 12749 I VRET    : Watch HR: 67 bpm, status=1, ibi=[1006, 904]
+08-14 17:48:26.343 12609 12752 I VRET    : window t=1786718912111 motion=0.0069 consistency=1.055 intervals=23 rmssd=206.0 sdnn=188.2 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:28.595 12609 12750 I VRET    : Watch HR: 66 bpm, status=1, ibi=[948, 950]
+08-14 17:48:29.414 12609 12749 I VRET    : window t=1786718914115 motion=0.0069 consistency=1.050 intervals=25 rmssd=197.4 sdnn=181.1 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:29.669 12609 12749 I VRET    : Watch HR: 66 bpm, status=1, ibi=[904, 926]
+08-14 17:48:30.440 12609 12749 I VRET    : window t=1786718916134 motion=0.0070 consistency=1.029 intervals=27 rmssd=190.1 sdnn=175.3 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:32.888 12609 12749 I VRET    : Watch HR: 66 bpm, status=1, ibi=[945, 893, 912]
+08-14 17:48:33.518 12609 12749 I VRET    : window t=1786718919096 motion=0.0070 consistency=1.009 intervals=31 rmssd=171.6 sdnn=160.0 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:36.264 12609 12750 I VRET    : Watch HR: 67 bpm, status=1, ibi=[943, 904, 895, 905]
+08-14 17:48:36.581 12609 12751 I VRET    : window t=1786718921498 motion=0.0072 consistency=1.001 intervals=32 rmssd=47.6 sdnn=53.1 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:37.673 12609 12751 I VRET    : Watch HR: 67 bpm, status=1, ibi=[868, 883]
+08-14 17:48:37.739 12609 12749 D VRET    : Chunk of 15 samples written for 1o5MAUZ6QhlEsL1cfpJd
+08-14 17:48:38.628 12609 12751 I VRET    : window t=1786718923544 motion=0.0072 consistency=1.001 intervals=32 rmssd=48.6 sdnn=55.9 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:39.675 12609 12749 I VRET    : Watch HR: 68 bpm, status=1, ibi=[908, 859]
+08-14 17:48:40.696 12609 12749 I VRET    : window t=1786718926069 motion=0.0071 consistency=1.032 intervals=32 rmssd=53.6 sdnn=70.6 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:41.537 12609 12751 I VRET    : Watch HR: 69 bpm, status=1, ibi=[853, 937, 838]
+08-14 17:48:41.734 12609 12749 I VRET    : window t=1786718928069 motion=0.0070 consistency=1.047 intervals=33 rmssd=70.3 sdnn=88.3 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:43.930 12609 12750 I VRET    : Watch HR: 70 bpm, status=1, ibi=[872, 811]
+08-14 17:48:44.801 12609 12749 I VRET    : window t=1786718930104 motion=0.0070 consistency=1.016 intervals=33 rmssd=56.6 sdnn=65.8 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:45.845 12609 12750 I VRET    : Watch HR: 70 bpm, status=1, ibi=[732, 710, 775]
+08-14 17:48:46.357 12609 12609 I VRET    : Watch discovery: 1 reachable node(s) with 'vret_watch_app' [Galaxy Watch5 Pro (5K0R)/3ce2c152] -> chose 3ce2c152
+08-14 17:48:46.865 12609 12750 I VRET    : window t=1786718932212 motion=0.0071 consistency=1.000 intervals=33 rmssd=49.0 sdnn=59.8 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:48.248 12609 12751 I VRET    : Watch HR: 70 bpm, status=1, ibi=[865, 800, 837]
+08-14 17:48:48.913 12609 12750 I VRET    : window t=1786718934670 motion=0.0072 consistency=1.001 intervals=33 rmssd=51.8 sdnn=60.8 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:50.660 12609 12749 I VRET    : Watch HR: 68 bpm, status=1, ibi=[912, 890, 874]
+08-14 17:48:50.977 12609 12749 I VRET    : window t=1786718936780 motion=0.0072 consistency=1.000 intervals=33 rmssd=48.2 sdnn=58.8 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:53.044 12609 12748 I VRET    : Watch HR: 67 bpm, status=1, ibi=[927, 974]
+08-14 17:48:54.031 12609 12749 I VRET    : window t=1786718938780 motion=0.0071 consistency=1.031 intervals=34 rmssd=55.4 sdnn=62.9 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:54.970 12609 12749 I VRET    : Watch HR: 55 bpm, status=1, ibi=[928, 938]
+08-14 17:48:55.060 12609 12748 I VRET    : window t=1786718940812 motion=0.0071 consistency=1.031 intervals=34 rmssd=50.0 sdnn=57.5 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:56.101 12609 12750 I VRET    : window t=1786718940826 motion=0.0071 consistency=1.030 intervals=34 rmssd=50.0 sdnn=57.5 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00
+08-14 17:48:56.890 12609 12749 I VRET    : Watch HR: 57 bpm, status=1, ibi=[911, 873]
+08-14 17:48:57.128 12609 12750 I VRET    : window t=1786718943349 motion=0.0073 consistency=1.001 intervals=33 rmssd=52.1 sdnn=59.6 w_motion=1.00 w_consistency=1.00 w_ratio=1.00 w_hrv=1.00 w_hr=1.00

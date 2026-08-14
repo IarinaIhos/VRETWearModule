@@ -10,7 +10,12 @@ import { useEffect, useMemo, useState } from 'react'
  */
 const LIVE_WINDOW_SAMPLES = 60
 
-import { METRIC_LABELS } from '@domain/biometrics'
+import {
+  METRIC_LABELS,
+  TRUST_LABELS,
+  trustOf,
+  type BiometricSample
+} from '@domain/biometrics'
 import { hasSessionClock, stageOf, STAGE_LABELS } from '@domain/controls'
 import { inSessionOrder } from '@domain/note'
 
@@ -144,6 +149,16 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
             </div>
           </div>
         )}
+
+        {/*
+          * Says the estimate is being held, and never hides it.
+          *
+          * Blanking the anxiety value during movement would be the obvious alternative and is
+          * the wrong one: a blank chart at the moment a patient is most active is
+          * indistinguishable from a calm patient, and the therapist loses the thread exactly
+          * when they need it. The value keeps showing; this says how much to trust it.
+          */}
+        <SignalTrustBanner sample={snapshot.sample} />
 
         {setupError !== null && (
           <div className="banner warn" style={{ marginBottom: 16 }}>
@@ -368,6 +383,24 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
                           : undefined
                       }
                     />
+                    {/* Beside signal quality on purpose: the two answer the same question from
+                        opposite directions — was the light clean, and was the wrist still. A
+                        window can pass one and fail the other. */}
+                    <MetricTile
+                      label="Wrist motion"
+                      value={
+                        snapshot.sample?.motionLevel == null
+                          ? '—'
+                          : formatNumber(snapshot.sample.motionLevel, 3)
+                      }
+                      unit={snapshot.sample?.motionLevel == null ? undefined : 'g'}
+                      tone={motionTone(snapshot.sample?.confidence)}
+                      footnote={
+                        snapshot.sample?.motionLevel == null
+                          ? 'no motion data'
+                          : `confidence ${formatPercent(snapshot.sample.confidence)}`
+                      }
+                    />
                   </div>
                 </div>
               </div>
@@ -543,6 +576,48 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
       </div>
     </main>
   )
+}
+
+/**
+ * Reports how much of the current reading was measured rather than carried over.
+ *
+ * Renders nothing while the wrist is still, which is most of a session — a permanent badge
+ * saying "measured" would be noise, and would train the therapist to stop reading this area of
+ * the screen precisely before the one time it matters.
+ */
+function SignalTrustBanner({
+  sample
+}: {
+  readonly sample: BiometricSample | null
+}): JSX.Element | null {
+  if (sample === null || sample.motionLevel === null) return null
+
+  const trust = trustOf(sample.confidence)
+  if (trust === 'measured') return null
+
+  return (
+    <div className={trust === 'held' ? 'banner crit' : 'banner warn'} style={{ marginBottom: 16 }}>
+      <div>
+        <strong>{TRUST_LABELS[trust]}</strong>
+        {trust === 'held'
+          ? 'The wrist is moving too much to time individual beats. The anxiety value below is ' +
+            'the last well-measured one, not a current reading.'
+          : 'Beat-to-beat variability is partly obscured by movement. The estimate is leaning ' +
+            'on heart rate, which tolerates motion better.'}
+      </div>
+      <span className="grow" />
+      <span className="pill">{formatPercent(sample.confidence)} confidence</span>
+    </div>
+  )
+}
+
+/** Tone for the motion tile, driven by confidence rather than by a raw motion figure. */
+function motionTone(confidence: number | undefined): 'plain' | 'flag' | 'alarm' {
+  if (confidence === undefined) return 'plain'
+  const trust = trustOf(confidence)
+  if (trust === 'held') return 'alarm'
+  if (trust === 'partial') return 'flag'
+  return 'plain'
 }
 
 /**

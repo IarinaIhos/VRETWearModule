@@ -69,8 +69,19 @@ function toSample(value: unknown): BiometricSample | null {
     alertLevel: oneOf<AlertLevel>(ALERT_LEVELS, data['alertLevel'], 'NONE'),
     signalQuality: num(data['quality']),
     beatCount: num(data['beats']),
-    isReliable: bool(data['reliable'])
+    isReliable: bool(data['reliable']),
+    // Absent means a phone build predating motion capture, which was fully trusted by
+    // definition — not a reading to be doubted.
+    confidence: num(data['confidence'], 1),
+    // The publisher writes -1 for "no accelerometer": the live node is overwritten wholesale,
+    // so an absent key cannot be expressed inside it.
+    motionLevel: liveMotionOrNull(data['motion'])
   }
+}
+
+function liveMotionOrNull(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  return value
 }
 
 function toWaveform(value: unknown): Waveform | null {
@@ -101,6 +112,8 @@ function toLiveAlert(value: unknown): Alert | null {
     : []
 
   return {
+    // Absent means a phone build from before alerts could be held, all of which were measured.
+    held: bool(data['held']),
     timestampMs: num(data['t']),
     metric: oneOf<AlertMetric>(ALERT_METRICS, data['metric'], 'RMSSD'),
     value: num(data['value']),

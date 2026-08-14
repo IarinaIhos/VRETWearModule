@@ -1,6 +1,7 @@
 package com.iarinaihos.vret.data.channel
 
 import android.util.Log
+import com.iarinaihos.vret.data.sensor.AccelPacket
 import com.iarinaihos.vret.data.sensor.EcgPacket
 import com.iarinaihos.vret.data.sensor.HrPacket
 import com.iarinaihos.vret.data.sensor.PpgPacket
@@ -18,6 +19,7 @@ class LoopbackChannelDataSource : ChannelDataSource {
     private var ecgCount = 0
     private var ppgCount = 0
     private var hrCount = 0
+    private var accelCount = 0
 
     override suspend fun discoverPhoneNodeId(): String = LOOPBACK_NODE
 
@@ -40,6 +42,27 @@ class LoopbackChannelDataSource : ChannelDataSource {
 
     override suspend fun closePpgChannel() {
         Log.i(TAG, "LOOPBACK closed PPG channel after $ppgCount packets")
+    }
+
+    override suspend fun openAccelChannel(phoneNodeId: String) {
+        accelCount = 0
+        Log.i(TAG, "LOOPBACK opened motion channel")
+    }
+
+    override suspend fun sendAccelPacket(packet: AccelPacket) {
+        accelCount++
+        if (accelCount % LOG_EVERY == 0) {
+            Log.i(
+                TAG,
+                "LOOPBACK accel #$accelCount samples=${packet.sampleCount} " +
+                    "first=(${packet.x.firstOrNull()},${packet.y.firstOrNull()}," +
+                    "${packet.z.firstOrNull()})"
+            )
+        }
+    }
+
+    override suspend fun closeAccelChannel() {
+        Log.i(TAG, "LOOPBACK closed motion channel after $accelCount packets")
     }
 
     override suspend fun openEcgChannel(phoneNodeId: String) {

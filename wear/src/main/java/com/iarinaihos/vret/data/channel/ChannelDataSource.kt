@@ -1,5 +1,6 @@
 package com.iarinaihos.vret.data.channel
 
+import com.iarinaihos.vret.data.sensor.AccelPacket
 import com.iarinaihos.vret.data.sensor.EcgPacket
 import com.iarinaihos.vret.data.sensor.HrPacket
 import com.iarinaihos.vret.data.sensor.PpgPacket
@@ -21,6 +22,16 @@ interface ChannelDataSource {
     suspend fun openEcgChannel(phoneNodeId: String)
     suspend fun sendEcgPacket(packet: EcgPacket)
     suspend fun closeEcgChannel()
+
+    /**
+     * A channel rather than messages, for the same reason PPG uses one: motion is sampled at a
+     * comparable rate for the whole session, and it has to arrive on the same cadence as the
+     * PPG it describes. Sending it by a different mechanism would introduce a delivery skew
+     * between two streams whose alignment is the entire point.
+     */
+    suspend fun openAccelChannel(phoneNodeId: String)
+    suspend fun sendAccelPacket(packet: AccelPacket)
+    suspend fun closeAccelChannel()
 
     suspend fun sendHrPacket(phoneNodeId: String, packet: HrPacket)
 

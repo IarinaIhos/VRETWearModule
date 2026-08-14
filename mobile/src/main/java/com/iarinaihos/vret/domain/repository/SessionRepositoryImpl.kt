@@ -5,7 +5,13 @@ import com.iarinaihos.vret.data.channel.MobileChannelDataSource
 import com.iarinaihos.vret.data.dto.WatchJson
 import com.iarinaihos.vret.data.message.MessageDataSource
 import com.iarinaihos.vret.domain.analysis.AlertEvaluator
+import com.iarinaihos.vret.domain.analysis.AnxietyEstimator
 import com.iarinaihos.vret.domain.analysis.HrvMetrics
+import com.iarinaihos.vret.domain.analysis.MotionConfidence
+import com.iarinaihos.vret.domain.analysis.MotionConfig
+import com.iarinaihos.vret.domain.analysis.MotionScore
+import com.iarinaihos.vret.domain.analysis.MotionWeights
+import com.iarinaihos.vret.domain.analysis.MotionWindow
 import com.iarinaihos.vret.domain.analysis.PpgBeatDetector
 import com.iarinaihos.vret.domain.analysis.PpgWindow
 import com.iarinaihos.vret.domain.analysis.SessionSummaryBuilder
@@ -88,8 +94,38 @@ class SessionRepositoryImpl(
     private val ecgBuffer = mutableListOf<Float>()
     private val leadOffValues = mutableListOf<Int>()
     private val ppgWindow = PpgWindow()
+
+    /**
+     * Motion config for this session.
+     *
+     * A field rather than a constant so calibration can replace it with per-patient thresholds
+     * without anything downstream changing — see the motion-aware calibration work.
+     */
+    private var motionConfig = MotionConfig()
+    private val motionWindow = MotionWindow(motionConfig)
+
     private var evaluator: AlertEvaluator? = null
+    private var anxietyEstimator: AnxietyEstimator? = null
     private var summaryBuilder: SessionSummaryBuilder? = null
+
+    /** Logged once per session, so PPG/motion alignment can be checked from a device run. */
+    private var alignmentLogged = false
+
+    /**
+     * End of the last window actually analysed.
+     *
+     * The analysis loop runs on a fixed cadence, but the PPG window only advances when a packet
+     * arrives. Without this the same window is re-analysed two to four times over, and each pass
+     * emits and stores another identical sample — which is not merely wasteful: it inflates
+     * `sampleCount`, and therefore `dataCoverage` and the time-in-level totals, in the session
+     * report. Those are clinical figures.
+     */
+    private var lastAnalysedEndMs = 0L
+
+    /** Counters behind the artefact-filter diagnostic, reported once at stop. */
+    private var stillWindows = 0
+    private var gatedBeforeMalik = 0
+    private var gatedAfterMalik = 0
 
     private var calibrationJob: Job? = null
     private val sessionJobs = mutableListOf<Job>()
@@ -310,10 +346,18 @@ class SessionRepositoryImpl(
             calibrationJob?.cancel()
             calibrationJob = null
             ppgWindow.clear()
+            motionWindow.clear()
+            alignmentLogged = false
+            lastAnalysedEndMs = 0L
+            stillWindows = 0
+            gatedBeforeMalik = 0
+            gatedAfterMalik = 0
             _latestSample.value = null
             // Thresholds come from this patient's own baseline, so the evaluator is rebuilt
             // per session rather than reused across patients.
             evaluator = AlertEvaluator(profile)
+            // Carries the smoothed estimate across windows, so it is per-session too.
+            anxietyEstimator = AnxietyEstimator(profile, motionConfig)
             // Only started fresh here, not on resume, so a paused session stays one record.
             summaryBuilder = SessionSummaryBuilder(profile, System.currentTimeMillis())
             _lastSessionSummary.value = null
@@ -336,6 +380,7 @@ class SessionRepositoryImpl(
         transitionLock.withLock {
             val nodeId = watchNodeId ?: resolveWatch() ?: return
             ppgWindow.clear()
+            motionWindow.clear()
             launchSessionJobs()
             messageDataSource.sendCommand(nodeId, CMD_RESUME)
             _sessionPhase.value = SessionPhase.ACTIVE
@@ -360,6 +405,7 @@ class SessionRepositoryImpl(
                         "peak ${summary.peakAlertLevel}"
                 )
             }
+            logMalikEffect()
             summaryBuilder = null
 
             evaluator?.reset()
@@ -388,6 +434,29 @@ class SessionRepositoryImpl(
             }
         }
 
+        // Motion arrives on its own channel and is buffered independently. It is never joined to
+        // a PPG packet on arrival - the two streams batch at different rates - only by timestamp
+        // when a window is scored.
+        sessionJobs += scope.launch {
+            channelDataSource.getAccelStream().collect { raw ->
+                val packet = WatchJson.accel(raw) ?: return@collect
+                if (packet.sampleCount == 0) return@collect
+                windowLock.withLock {
+                    motionWindow.add(
+                        x = packet.x,
+                        y = packet.y,
+                        z = packet.z,
+                        startMs = packet.timestampMs,
+                        endMs = if (packet.endTimestampMs > 0) {
+                            packet.endTimestampMs
+                        } else {
+                            packet.timestampMs
+                        }
+                    )
+                }
+            }
+        }
+
         // HRV is defined over a window of beats, so it is recomputed on a cadence rather than
         // per packet.
         sessionJobs += scope.launch {
@@ -399,9 +468,20 @@ class SessionRepositoryImpl(
     }
 
     private suspend fun analyseWindow() {
-        val snapshot = windowLock.withLock { ppgWindow.snapshot() }
+        // Both read under one lock so the motion score describes the same instant the PPG
+        // snapshot does. Taking them separately would let a packet land in between and score a
+        // window against motion it did not contain.
+        val (snapshot, motion) = windowLock.withLock {
+            val ppg = ppgWindow.snapshot()
+            ppg to motionWindow.scoreOver(ppg.startMs, ppg.endMs)
+        }
         if (!snapshot.isAnalysable) return
+        // Nothing new has arrived since the last pass, so there is nothing new to say.
+        if (snapshot.endMs <= lastAnalysedEndMs) return
         val profile = calibrationRepository.calibrationProfile.value ?: return
+        lastAnalysedEndMs = snapshot.endMs
+
+        logAlignmentOnce(snapshot, motion)
 
         val detection = PpgBeatDetector.detect(
             green = snapshot.green,
@@ -410,21 +490,51 @@ class SessionRepositoryImpl(
         )
 
         val intervals = detection.rrIntervalsMs
-        val rmssd = HrvMetrics.rmssd(intervals)
+        // Gap-aware: successive differences are taken only between intervals that were adjacent
+        // in the recording and both survived the artefact filter.
+        val rmssd = HrvMetrics.rmssd(detection.series)
+        val hr = HrvMetrics.heartRate(intervals)
+
+        // The same measure that guards the calibration baseline, applied per window: does the
+        // number of peaks found agree with the rhythm the surviving intervals describe?
+        val consistency = HrvMetrics.detectionConsistency(
+            beatCount = detection.peakIndices.size,
+            durationMs = snapshot.endMs - snapshot.startMs,
+            rrIntervalsMs = intervals
+        )
+
+        val sdnn = HrvMetrics.sdnn(intervals)
+        val weights = MotionConfidence.weightsFor(motion, consistency, rmssd, sdnn, motionConfig)
+        val estimate = anxietyEstimator?.update(rmssd, hr, weights)
+
+        recordMalikEffect(detection, motion, consistency, weights)
+        logWindow(snapshot, motion, detection, consistency, rmssd, sdnn, weights)
+
         val sample = BiometricSample(
             timestampMs = snapshot.endMs,
-            hr = HrvMetrics.heartRate(intervals),
+            hr = hr,
             rmssd = rmssd,
-            pnn50 = HrvMetrics.pnn50(intervals),
-            sdnn = HrvMetrics.sdnn(intervals),
+            pnn50 = HrvMetrics.pnn50(detection.series),
+            sdnn = sdnn,
             meanRr = HrvMetrics.meanRr(intervals),
-            anxietyIndex = HrvMetrics.anxietyIndex(rmssd, profile.baselineRmssd),
+            // The fused, smoothed estimate - so the chart, the alerts and the report all read
+            // the same number. The unfused terms travel alongside it.
+            anxietyIndex = estimate?.smoothed?.toFloat()
+                ?: HrvMetrics.anxietyIndex(rmssd, profile.baselineRmssd),
+            anxietyFromHrv = estimate?.fromHrv?.toFloat()
+                ?: HrvMetrics.anxietyIndex(rmssd, profile.baselineRmssd),
+            anxietyFromHr = estimate?.fromHr?.toFloat() ?: 0f,
+            confidence = weights.confidence.toFloat(),
+            motionLevel = motion?.motionLevel,
+            activeFraction = motion?.activeFraction,
             alertLevel = AlertLevel.NONE,
             signalQuality = detection.signalQuality,
             beatCount = intervals.size
         )
 
-        val alerts = evaluator?.evaluate(sample).orEmpty()
+        // Gated on the HRV weight, not on `confidence` - the latter is the maximum of the two
+        // and stays high on heart rate alone, which is exactly what cannot attribute a rise.
+        val alerts = evaluator?.evaluate(sample, weights.hrv).orEmpty()
         val withLevel = sample.copy(
             alertLevel = evaluator?.overallLevel() ?: AlertLevel.NONE
         )
@@ -436,6 +546,153 @@ class SessionRepositoryImpl(
             _alerts.tryEmit(it)
             summaryBuilder?.addAlert(it)
         }
+    }
+
+    /**
+     * One line per window, carrying the four quantities the motion-staircase test needs.
+     *
+     * Motion, detection consistency, surviving interval count and RMSSD have to be read from the
+     * same window to be worth anything: the point of the exercise is to plot consistency against
+     * motion and find the level at which beat detection breaks, and quantities gathered from
+     * different windows cannot answer that. They are logged together for that reason rather than
+     * left to be correlated by timestamp across separate lines.
+     *
+     * One line a second is affordable and stops the moment the session does.
+     */
+    private fun logWindow(
+        snapshot: PpgWindow.Snapshot,
+        motion: MotionScore?,
+        detection: PpgBeatDetector.Result,
+        consistency: Double,
+        rmssd: Double,
+        sdnn: Double,
+        weights: MotionWeights
+    ) {
+        // Before and after the artefact filter on the same line, so its effect on this window is
+        // readable without joining two logs.
+        val before = detection.intervalsBeforeMalik
+        Log.i(
+            TAG,
+            ("window t=${snapshot.endMs} motion=%s consistency=%.3f " +
+                "iv_pre=%d rejected=%d iv=%d " +
+                "rmssd_pre=%.1f sdnn_pre=%.1f rmssd=%.1f sdnn=%.1f " +
+                "w_motion=%.2f w_consistency=%.2f w_ratio=%.2f w_hrv=%.2f w_hr=%.2f").format(
+                motion?.let { "%.4f".format(it.motionLevel) } ?: "n/a",
+                consistency,
+                before.size,
+                detection.rejectedByMalik,
+                detection.rrIntervalsMs.size,
+                HrvMetrics.rmssd(before),
+                HrvMetrics.sdnn(before),
+                rmssd,
+                sdnn,
+                weights.hrvFromMotion,
+                weights.hrvFromConsistency,
+                weights.hrvFromRatio,
+                weights.hrv,
+                weights.hr
+            )
+        )
+    }
+
+    /**
+     * Counts how many still windows the alert gate would have rejected with and without the
+     * artefact filter.
+     *
+     * Reported as a diagnostic rather than as a score to improve. A fraction that stays high
+     * after filtering does not mean the filter failed — it means either the detector is wrong
+     * in a way a local-median rule cannot reach, or `RATIO_HIGH` is set too tight. Both are
+     * findings, and neither is visible without the counterfactual.
+     */
+    private fun recordMalikEffect(
+        detection: PpgBeatDetector.Result,
+        motion: MotionScore?,
+        consistency: Double,
+        weights: MotionWeights
+    ) {
+        val level = motion?.motionLevel ?: return
+        if (level >= STILL_MOTION_G) return
+
+        stillWindows++
+        if (weights.hrv < motionConfig.wHrvAlertMin) gatedAfterMalik++
+
+        val before = detection.intervalsBeforeMalik
+        val weightsBefore = MotionConfidence.weightsFor(
+            score = motion,
+            consistency = consistency,
+            rmssd = HrvMetrics.rmssd(before),
+            sdnn = HrvMetrics.sdnn(before),
+            config = motionConfig
+        )
+        if (weightsBefore.hrv < motionConfig.wHrvAlertMin) gatedBeforeMalik++
+    }
+
+    private fun logMalikEffect() {
+        if (stillWindows == 0) return
+        Log.i(
+            TAG,
+            ("Artefact filter over %d still windows (<%.2fg): below the alert gate " +
+                "before=%d (%.0f%%) after=%d (%.0f%%)").format(
+                stillWindows,
+                STILL_MOTION_G,
+                gatedBeforeMalik,
+                100.0 * gatedBeforeMalik / stillWindows,
+                gatedAfterMalik,
+                100.0 * gatedAfterMalik / stillWindows
+            )
+        )
+    }
+
+    /**
+     * The alignment acceptance check, reported once per session.
+     *
+     * Everything in the motion-weighting scheme rests on the two streams describing the same
+     * stretch of time, and nothing else in the system would notice if they did not - a
+     * misaligned score is a plausible-looking number attached to the wrong window. This prints
+     * the evidence needed to confirm it from a single device run: both spans, both counts, and
+     * the offsets at each end.
+     */
+    private fun logAlignmentOnce(snapshot: PpgWindow.Snapshot, motion: MotionScore?) {
+        if (alignmentLogged) return
+        alignmentLogged = true
+
+        if (motion == null) {
+            Log.w(
+                TAG,
+                "Motion alignment: no accelerometer samples cover the PPG window " +
+                    "${snapshot.startMs}..${snapshot.endMs}. Windows will be fully trusted, " +
+                    "which reproduces the pre-motion behaviour."
+            )
+            return
+        }
+
+        val ppgSpan = snapshot.endMs - snapshot.startMs
+        val ppgPeriodMs = if (snapshot.samplingHz > 0) 1000.0 / snapshot.samplingHz else 0.0
+        val accelHz = if (motion.spanMs > 0) {
+            (motion.sampleCount - 1) * 1000.0 / motion.spanMs
+        } else {
+            0.0
+        }
+        // Parenthesised before `.format`, otherwise it binds to the last literal alone and the
+        // placeholders in the earlier fragments are printed verbatim.
+        Log.i(
+            TAG,
+            ("Motion alignment: ppg=${snapshot.green.size} samples over ${ppgSpan}ms " +
+                "at ${snapshot.samplingHz}Hz (period %.1fms), accel=${motion.sampleCount} " +
+                "samples over ${motion.spanMs}ms at %.1fHz. A healthy capture has accel " +
+                "covering the full PPG span.").format(ppgPeriodMs, accelHz)
+        )
+
+        // Peak and active fraction only. The weights are on every `window` line, so repeating
+        // them here would be two accounts of the same window that could drift apart.
+        Log.i(
+            TAG,
+            "Motion first window: level=%.4fg peak=%.4fg active=%.0f%%".format(
+                motion.motionLevel,
+                motion.peakLevel,
+                motion.activeFraction * 100
+            )
+        )
     }
 
     private suspend fun stopSessionJobs() {
@@ -474,6 +731,9 @@ class SessionRepositoryImpl(
          * settle.
          */
         const val CALIBRATION_SECONDS = 120
+
+        /** Below this the wrist counts as still for the artefact-filter diagnostic. */
+        const val STILL_MOTION_G = 0.02
 
         const val MIN_PPG_HZ = 10
         const val MAX_PPG_HZ = 100

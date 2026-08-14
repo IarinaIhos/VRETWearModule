@@ -188,7 +188,10 @@ class SessionRecordRepository(
                     "baseline" to alert.baseline,
                     "threshold" to alert.threshold,
                     "level" to alert.level.name,
-                    "suggestedActions" to alert.suggestedActions.map { it.name }
+                    "suggestedActions" to alert.suggestedActions.map { it.name },
+                    // "held - low confidence": carried through a window whose beat timing could
+                    // not be trusted, rather than measured from one that could.
+                    "held" to alert.held
                 )
             ).await()
         }.onFailure { Log.e(TAG, "Alert write failed: ${it.message}") }
@@ -262,8 +265,22 @@ class SessionRecordRepository(
         // Stored rather than left to be recomputed downstream. The reliability threshold is a
         // clinical judgement; a reader that evaluated it again would be a second implementation
         // free to disagree with this one about the same recording.
-        "reliable" to isReliable
-    )
+        "reliable" to isReliable,
+        /*
+         * The motion terms, recorded because the fused estimate cannot be interpreted without
+         * them. A reader looking at this reading months later needs to know whether it was
+         * carried by HRV or by heart rate, and how much of it was held over from the previous
+         * window rather than measured in this one. None of that is recoverable afterwards.
+         */
+        "confidence" to confidence,
+        "anxietyHrv" to anxietyFromHrv,
+        "anxietyHr" to anxietyFromHr
+    ) + buildMap {
+        // Absent rather than sentinel: a watch with no accelerometer must be distinguishable
+        // from one that reported a perfectly still wrist.
+        motionLevel?.let { put("motion", it) }
+        activeFraction?.let { put("motionActive", it) }
+    }
 
     private fun SessionPhase.toRecordStatus(): String = when (this) {
         SessionPhase.IDLE -> STATUS_CREATED

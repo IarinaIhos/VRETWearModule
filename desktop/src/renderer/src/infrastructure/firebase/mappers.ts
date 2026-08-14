@@ -206,8 +206,25 @@ export function toBiometricSample(value: unknown): BiometricSample | null {
     alertLevel: oneOf<AlertLevel>(ALERT_LEVELS, data['alertLevel'], 'NONE'),
     signalQuality: num(data['quality']),
     beatCount: num(data['beats']),
-    isReliable: bool(data['reliable'])
+    isReliable: bool(data['reliable']),
+    // Defaults to fully trusted, so sessions recorded before motion capture existed read as
+    // measured rather than as permanently uncertain.
+    confidence: num(data['confidence'], 1),
+    motionLevel: motionOrNull(data['motion'])
   }
+}
+
+/**
+ * Absent, or the negative sentinel the live channel uses, both mean "no motion data".
+ *
+ * The Realtime Database overwrites the sample node wholesale and cannot express an absent key
+ * inside it, so the publisher writes -1 there. Firestore stores the field only when it exists.
+ * Both have to arrive here as null, because a watch without an accelerometer must never be
+ * mistaken for a perfectly still wrist.
+ */
+function motionOrNull(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null
+  return value
 }
 
 export function toSampleChunk(snapshot: DocumentSnapshot): SampleChunk {
@@ -242,6 +259,8 @@ export function toAlert(value: unknown): Alert | null {
     baseline: num(data['baseline']),
     threshold: num(data['threshold']),
     level: oneOf<AlertLevel>(ALERT_LEVELS, data['level'], 'NONE'),
-    suggestedActions: actions
+    suggestedActions: actions,
+    // Absent means a recording from before alerts could be held, all of which were measured.
+    held: bool(data['held'])
   }
 }

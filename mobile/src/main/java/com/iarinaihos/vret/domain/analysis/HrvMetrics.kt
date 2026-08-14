@@ -33,6 +33,36 @@ object HrvMetrics {
         return diffs.count { abs(it) > 50.0 }.toDouble() / diffs.size * 100.0
     }
 
+    /*
+     * Gap-aware forms, for a series the artefact filter has punched holes in.
+     *
+     * They take differences only between intervals that were adjacent in the recording *and*
+     * both survived. A difference measured across a removed beat describes the removal, not the
+     * rhythm — and since RMSSD squares its differences, letting one through would reinstate the
+     * artefact the filter was applied to remove.
+     */
+
+    fun rmssd(series: RrSeries): Double {
+        val diffs = successiveDiffsWithinSegments(series)
+        if (diffs.isEmpty()) return 0.0
+        return sqrt(diffs.map { it.pow(2) }.average())
+    }
+
+    fun pnn50(series: RrSeries): Double {
+        val diffs = successiveDiffsWithinSegments(series)
+        if (diffs.isEmpty()) return 0.0
+        return diffs.count { abs(it) > 50.0 }.toDouble() / diffs.size * 100.0
+    }
+
+    private fun successiveDiffsWithinSegments(series: RrSeries): List<Double> =
+        series.segments.flatMap { segment ->
+            if (segment.size < 2) {
+                emptyList()
+            } else {
+                segment.zipWithNext { a, b -> (b - a).toDouble() }
+            }
+        }
+
     /** Standard deviation of the intervals themselves. */
     fun sdnn(rrIntervalsMs: List<Int>): Double {
         if (rrIntervalsMs.isEmpty()) return 0.0

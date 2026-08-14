@@ -15,9 +15,11 @@ class MobileChannelDataSourceImpl(private val context: Context) : MobileChannelD
 
     private val _ppgStream = MutableSharedFlow<String>(extraBufferCapacity = 256)
     private val _ecgStream = MutableSharedFlow<String>(extraBufferCapacity = 256)
+    private val _accelStream = MutableSharedFlow<String>(extraBufferCapacity = 256)
 
     override fun getPpgStream(): Flow<String> = _ppgStream.asSharedFlow()
     override fun getEcgStream(): Flow<String> = _ecgStream.asSharedFlow()
+    override fun getAccelStream(): Flow<String> = _accelStream.asSharedFlow()
 
     /**
      * Reads a channel line by line until the watch closes it. The watch writes
@@ -27,6 +29,7 @@ class MobileChannelDataSourceImpl(private val context: Context) : MobileChannelD
         val sink = when (channel.path) {
             PATH_PPG -> _ppgStream
             PATH_ECG -> _ecgStream
+            PATH_ACCEL -> _accelStream
             else -> {
                 Log.w(TAG, "Ignoring channel on unexpected path: ${channel.path}")
                 return
@@ -60,9 +63,12 @@ class MobileChannelDataSourceImpl(private val context: Context) : MobileChannelD
 
     suspend fun emitEcgLine(json: String) = _ecgStream.emit(json)
 
+    suspend fun emitAccelLine(json: String) = _accelStream.emit(json)
+
     private companion object {
         const val TAG = "VRET"
         const val PATH_PPG = "/ppg"
         const val PATH_ECG = "/ecg"
+        const val PATH_ACCEL = "/accel"
     }
 }

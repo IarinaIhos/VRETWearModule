@@ -93,6 +93,16 @@
                     android:host="*"
                     android:pathPrefix="/ecg"
                     android:scheme="wear" />
+                <!--
+                    Every channel path must be declared here as well as opened by the watch.
+                    An undeclared path is not refused, it is simply never delivered: the watch
+                    opens the channel successfully and the phone is never told, so both sides
+                    look healthy and no error appears anywhere.
+                -->
+                <data
+                    android:host="*"
+                    android:pathPrefix="/accel"
+                    android:scheme="wear" />
             </intent-filter>
         </service>
     </application>

@@ -28,12 +28,33 @@ export interface BiometricSample {
   readonly pnn50: number
   readonly sdnn: number
   readonly meanRr: number
-  /** Fractional drop in RMSSD from this patient's calibrated baseline, 0..1. */
+  /**
+   * The therapist-facing arousal estimate: HR and HRV fused by motion confidence, then
+   * smoothed across windows. 0..1.
+   */
   readonly anxietyIndex: number
   readonly alertLevel: AlertLevel
   /** Fraction of the window the sensor marked usable, 0..1. */
   readonly signalQuality: number
   readonly beatCount: number
+  /**
+   * How much this window's estimate can be believed, 0..1.
+   *
+   * One means a still wrist and a fully measured reading. Near zero means the wrist was moving
+   * enough that beat-to-beat timing is unusable, so the estimate is being *held* from earlier
+   * windows rather than measured now. The distinction has to reach the therapist: a held value
+   * looks identical to a fresh one, and acting on a stale reading is the failure this exists to
+   * prevent.
+   *
+   * Defaults to fully trusted when absent, so recordings made before motion capture existed
+   * still read correctly rather than appearing untrustworthy.
+   */
+  readonly confidence: number
+  /**
+   * Mean wrist motion during the window, in g above gravity, or null when the watch reported
+   * none. Null is "unknown", never "still".
+   */
+  readonly motionLevel: number | null
   /**
    * Whether this reading is worth acting on.
    *
@@ -57,6 +78,47 @@ export interface Alert {
   readonly level: AlertLevel
   /** Ordered most-conservative-first, so the leading action can be surfaced by default. */
   readonly suggestedActions: readonly TherapistAction[]
+  /**
+   * True when this report was carried through a window whose beat timing could not be trusted,
+   * rather than measured from one that could.
+   *
+   * The phone will not clear an alert on a reading it cannot attribute — a spike that began
+   * before the patient moved must not be erased by the movement — so it holds it instead and
+   * marks the reports made while holding. A held alert is a statement about the system's
+   * unwillingness to withdraw a claim, not fresh evidence about the patient, and the two must
+   * not read identically in the record.
+   */
+  readonly held: boolean
+}
+
+/**
+ * How a reading should be read, given how much motion was corrupting it.
+ *
+ * Three states rather than a raw percentage, because the therapist's decision is categorical:
+ * act on this number, treat it with caution, or wait. A bare 0.37 requires them to remember
+ * where the thresholds are, mid-session, while watching a patient.
+ */
+export type SignalTrust = 'measured' | 'partial' | 'held'
+
+export function trustOf(confidence: number): SignalTrust {
+  if (confidence >= MEASURED_ABOVE) return 'measured'
+  if (confidence >= PARTIAL_ABOVE) return 'partial'
+  return 'held'
+}
+
+/** Enough of the window was still that the reading stands on its own. */
+const MEASURED_ABOVE = 0.66
+
+/**
+ * Below this the estimate is essentially carried over from earlier windows — the fused value
+ * barely moves, because the smoothing is scaled by this same confidence.
+ */
+const PARTIAL_ABOVE = 0.2
+
+export const TRUST_LABELS: Readonly<Record<SignalTrust, string>> = {
+  measured: 'Measured',
+  partial: 'Movement — reduced confidence',
+  held: 'Held — too much movement to measure'
 }
 
 /** Signed percentage change from baseline; negative means the metric fell. */

@@ -20,6 +20,24 @@ data class PpgPacketDto(
     val greenStatus: List<Int> = emptyList()
 )
 
+/**
+ * Wrist acceleration, in whatever counts the watch's sensor reports.
+ *
+ * Converting to g is done here on the phone rather than on the watch, because the scale is
+ * device-specific and the reference has to be configurable — see `MotionConfig.GRAVITY_COUNTS`.
+ */
+@Serializable
+data class AccelPacketDto(
+    val timestampMs: Long,
+    val endTimestampMs: Long = 0L,
+    val x: List<Int> = emptyList(),
+    val y: List<Int> = emptyList(),
+    val z: List<Int> = emptyList()
+) {
+    /** Shortest axis, so a truncated batch cannot index past the end of another axis. */
+    val sampleCount: Int get() = minOf(x.size, y.size, z.size)
+}
+
 @Serializable
 data class EcgPacketDto(
     val timestampMs: Long,
@@ -65,6 +83,7 @@ object WatchJson {
     private val json = Json { ignoreUnknownKeys = true }
 
     fun ppg(raw: String): PpgPacketDto? = decode(raw)
+    fun accel(raw: String): AccelPacketDto? = decode(raw)
     fun ecg(raw: String): EcgPacketDto? = decode(raw)
     fun hr(raw: String): HrPacketDto? = decode(raw)
     fun calibrationSummary(raw: String): CalibrationSummaryDto? = decode(raw)

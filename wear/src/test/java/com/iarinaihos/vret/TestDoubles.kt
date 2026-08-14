@@ -1,6 +1,7 @@
 package com.iarinaihos.vret
 
 import com.iarinaihos.vret.data.channel.ChannelDataSource
+import com.iarinaihos.vret.data.sensor.AccelPacket
 import com.iarinaihos.vret.data.sensor.EcgPacket
 import com.iarinaihos.vret.data.sensor.HrPacket
 import com.iarinaihos.vret.data.sensor.PpgPacket
@@ -23,12 +24,14 @@ class RecordingSensorDataSource : SensorDataSource {
     private val _ppgFlow = MutableSharedFlow<PpgPacket>(extraBufferCapacity = 64)
     private val _hrFlow = MutableSharedFlow<HrPacket>(extraBufferCapacity = 64)
     private val _ecgFlow = MutableSharedFlow<EcgPacket>(extraBufferCapacity = 64)
+    private val _accelFlow = MutableSharedFlow<AccelPacket>(extraBufferCapacity = 64)
     private val _errors = MutableSharedFlow<SensorError>(extraBufferCapacity = 8)
 
     override val errors: Flow<SensorError> = _errors.asSharedFlow()
     override fun getPpgFlow(): Flow<PpgPacket> = _ppgFlow.asSharedFlow()
     override fun getHrFlow(): Flow<HrPacket> = _hrFlow.asSharedFlow()
     override fun getEcgFlow(): Flow<EcgPacket> = _ecgFlow.asSharedFlow()
+    override fun getAccelFlow(): Flow<AccelPacket> = _accelFlow.asSharedFlow()
 
     var connectFailure: Exception? = null
 
@@ -43,10 +46,12 @@ class RecordingSensorDataSource : SensorDataSource {
     override suspend fun startEcg() { calls += "startEcg" }
     override suspend fun startPpg() { calls += "startPpg" }
     override suspend fun startHr() { calls += "startHr" }
+    override suspend fun startAccel() { calls += "startAccel" }
     override suspend fun flush() { calls += "flush" }
     override suspend fun stopAll() { calls += "stopAll" }
     override fun disconnect() { calls += "disconnect" }
 
+    suspend fun emitAccel(packet: AccelPacket) = _accelFlow.emit(packet)
     suspend fun emitEcg(packet: EcgPacket) = _ecgFlow.emit(packet)
     suspend fun emitPpg(packet: PpgPacket) = _ppgFlow.emit(packet)
     suspend fun emitHr(packet: HrPacket) = _hrFlow.emit(packet)
@@ -60,6 +65,7 @@ class RecordingChannelDataSource(
     val calls = mutableListOf<String>()
     val ecgPackets = mutableListOf<EcgPacket>()
     val ppgPackets = mutableListOf<PpgPacket>()
+    val accelPackets = mutableListOf<AccelPacket>()
     val hrPackets = mutableListOf<HrPacket>()
     val states = mutableListOf<String>()
     val errors = mutableListOf<Pair<String, String>>()
@@ -72,6 +78,10 @@ class RecordingChannelDataSource(
     override suspend fun openPpgChannel(phoneNodeId: String) { calls += "openPpg" }
     override suspend fun sendPpgPacket(packet: PpgPacket) { ppgPackets += packet }
     override suspend fun closePpgChannel() { calls += "closePpg" }
+
+    override suspend fun openAccelChannel(phoneNodeId: String) { calls += "openAccel" }
+    override suspend fun sendAccelPacket(packet: AccelPacket) { accelPackets += packet }
+    override suspend fun closeAccelChannel() { calls += "closeAccel" }
 
     override suspend fun openEcgChannel(phoneNodeId: String) { calls += "openEcg" }
     override suspend fun sendEcgPacket(packet: EcgPacket) { ecgPackets += packet }

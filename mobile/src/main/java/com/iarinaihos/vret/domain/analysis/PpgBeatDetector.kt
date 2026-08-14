@@ -17,9 +17,15 @@ object PpgBeatDetector {
 
     data class Result(
         val peakIndices: List<Int>,
+        /** Surviving intervals, flattened. Gaps are closed up; [series] remembers where. */
         val rrIntervalsMs: List<Int>,
         /** Fraction of input samples the sensor marked usable, 0..1. */
-        val signalQuality: Float
+        val signalQuality: Float,
+        /** The same intervals, but carrying where beats were removed. */
+        val series: RrSeries = RrSeries.contiguous(rrIntervalsMs),
+        /** What survived the absolute bounds, before the local-median rule. Diagnostic only. */
+        val intervalsBeforeMalik: List<Int> = rrIntervalsMs,
+        val rejectedByMalik: Int = 0
     ) {
         val hasUsableBeats: Boolean get() = rrIntervalsMs.size >= MIN_INTERVALS_FOR_HRV
     }
@@ -48,7 +54,9 @@ object PpgBeatDetector {
     fun detect(
         green: List<Int>,
         greenStatus: List<Int> = emptyList(),
-        samplingHz: Int
+        samplingHz: Int,
+        malikNeighbours: Int = MotionConfig.MALIK_NEIGHBOURS,
+        malikThreshold: Double = MotionConfig.MALIK_THRESHOLD
     ): Result {
         if (samplingHz <= 0 || green.size < samplingHz) {
             return Result(emptyList(), emptyList(), 0f)
@@ -79,7 +87,26 @@ object PpgBeatDetector {
             ((b - a) * 1000.0 / samplingHz).roundToInt()
         }
 
-        return Result(peaks, BeatPlausibility.filterPlausible(intervals), quality)
+        /*
+         * Two filters, in this order, because they catch different things.
+         *
+         * The absolute bounds reject intervals no heart produces. The local-median rule then
+         * rejects intervals that are individually plausible but disagree with their neighbours —
+         * a missed beat at roughly twice the local rate, or an extra one at roughly half. Those
+         * sit well inside the absolute band and are the corruption that actually dominates at
+         * rest, so the second pass is where most of the work happens.
+         */
+        val plausible = BeatPlausibility.filterPlausible(intervals)
+        val deArtefacted = MalikFilter.apply(plausible, malikNeighbours, malikThreshold)
+
+        return Result(
+            peakIndices = peaks,
+            rrIntervalsMs = deArtefacted.series.intervals,
+            signalQuality = quality,
+            series = deArtefacted.series,
+            intervalsBeforeMalik = plausible,
+            rejectedByMalik = deArtefacted.rejected
+        )
     }
 
     /**

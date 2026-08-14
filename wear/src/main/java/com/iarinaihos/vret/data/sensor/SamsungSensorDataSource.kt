@@ -30,19 +30,28 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
     private var ppgTracker: HealthTracker? = null
     private var hrTracker: HealthTracker? = null
     private var ecgTracker: HealthTracker? = null
+    private var accelTracker: HealthTracker? = null
 
     @Volatile private var ppgKeysLogged = false
     @Volatile private var hrKeysLogged = false
+    @Volatile private var accelKeysLogged = false
+
+    /** Accumulated only until the gravity reference has been reported, then discarded. */
+    private val calibrationSamples = mutableListOf<Triple<Int, Int, Int>>()
+    private var calibrationStartedAtMs = 0L
+    private var calibrationLastAtMs = 0L
 
     private val _ppgFlow = MutableSharedFlow<PpgPacket>(extraBufferCapacity = PPG_BUFFER)
     private val _hrFlow = MutableSharedFlow<HrPacket>(extraBufferCapacity = HR_BUFFER)
     private val _ecgFlow = MutableSharedFlow<EcgPacket>(extraBufferCapacity = ECG_BUFFER)
+    private val _accelFlow = MutableSharedFlow<AccelPacket>(extraBufferCapacity = ACCEL_BUFFER)
     private val _errors = MutableSharedFlow<SensorError>(extraBufferCapacity = ERROR_BUFFER)
 
     override val errors: Flow<SensorError> = _errors.asSharedFlow()
     override fun getPpgFlow(): Flow<PpgPacket> = _ppgFlow.asSharedFlow()
     override fun getHrFlow(): Flow<HrPacket> = _hrFlow.asSharedFlow()
     override fun getEcgFlow(): Flow<EcgPacket> = _ecgFlow.asSharedFlow()
+    override fun getAccelFlow(): Flow<AccelPacket> = _accelFlow.asSharedFlow()
 
     private val connectionListener = object : ConnectionListener {
         override fun onConnectionSuccess() {
@@ -163,9 +172,40 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         }
     }
 
+    /**
+     * Never fails the session.
+     *
+     * Motion is an aid to interpreting PPG, not a clinical signal in its own right. A watch
+     * whose accelerometer is unavailable should still record a session — every window simply
+     * carries no motion score, and the weighting falls back to trusting them, which is exactly
+     * the behaviour this system had before motion existed.
+     */
+    override suspend fun startAccel() {
+        trackerLock.withLock {
+            val service = requireService()
+            if (accelTracker != null) {
+                Log.w(TAG, "startAccel: an accelerometer tracker is already registered")
+                return
+            }
+            if (!supports(HealthTrackerType.ACCELEROMETER)) {
+                Log.w(TAG, "ACCELEROMETER unsupported - windows will carry no motion score")
+                return
+            }
+            accelTracker = runCatching {
+                service.getHealthTracker(HealthTrackerType.ACCELEROMETER)
+            }.getOrNull()?.withListener("ACCEL") { emitAccel(it) }
+
+            if (accelTracker == null) {
+                Log.w(TAG, "Could not obtain the accelerometer tracker - continuing without it")
+            } else {
+                Log.i(TAG, "Accelerometer tracker started")
+            }
+        }
+    }
+
     override suspend fun flush() {
         trackerLock.withLock {
-            listOf(hrTracker, ppgTracker).forEach { tracker ->
+            listOf(hrTracker, ppgTracker, accelTracker).forEach { tracker ->
                 runCatching { tracker?.flush() }
                     .onFailure { Log.d(TAG, "flush failed: ${it.message}") }
             }
@@ -176,13 +216,15 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         trackerLock.withLock {
             ppgKeysLogged = false
             hrKeysLogged = false
-            listOf(ppgTracker, hrTracker, ecgTracker).forEach { tracker ->
+            accelKeysLogged = false
+            listOf(ppgTracker, hrTracker, ecgTracker, accelTracker).forEach { tracker ->
                 runCatching { tracker?.unsetEventListener() }
                     .onFailure { Log.w(TAG, "unsetEventListener failed: ${it.message}") }
             }
             ppgTracker = null
             hrTracker = null
             ecgTracker = null
+            accelTracker = null
         }
     }
 
@@ -273,6 +315,98 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         // Emitted even when the status is poor, so a dropout shows as a gap on the
         // therapist's chart rather than a stale value that looks like real data.
         _hrFlow.tryEmit(HrPacket(point.timestamp, hr, status, validIbi))
+    }
+
+    /**
+     * Transports the axes untouched.
+     *
+     * No magnitude, no gravity removal, no filtering here. The scale of these counts is
+     * device-specific, and a watch that quietly converted them would hide the one number the
+     * phone needs in order to calibrate its own conversion - the resting magnitude. Sending raw
+     * counts keeps that visible and keeps the watch a transport, as it already is for ECG.
+     */
+    private fun emitAccel(dataPoints: List<DataPoint>) {
+        if (dataPoints.isEmpty()) return
+        diagnoseAccel(dataPoints)
+
+        val x = ArrayList<Int>(dataPoints.size)
+        val y = ArrayList<Int>(dataPoints.size)
+        val z = ArrayList<Int>(dataPoints.size)
+        for (point in dataPoints) {
+            val ax = point.valueOrNull(ValueKey.AccelerometerSet.ACCELEROMETER_X) ?: continue
+            val ay = point.valueOrNull(ValueKey.AccelerometerSet.ACCELEROMETER_Y) ?: continue
+            val az = point.valueOrNull(ValueKey.AccelerometerSet.ACCELEROMETER_Z) ?: continue
+            x.add(ax)
+            y.add(ay)
+            z.add(az)
+        }
+        if (x.isEmpty()) return
+
+        _accelFlow.tryEmit(
+            AccelPacket(
+                timestampMs = dataPoints.first().timestamp,
+                endTimestampMs = dataPoints.last().timestamp,
+                x = x,
+                y = y,
+                z = z
+            )
+        )
+    }
+
+    /**
+     * Measures the gravity reference, rather than sampling it.
+     *
+     * `GRAVITY_COUNTS` is the one value in the motion path that cannot be guessed - the SDK
+     * reports raw device-specific integers - and every motion figure is wrong by a constant
+     * factor until it is right. A single data point is far too noisy to set it from, so this
+     * accumulates a few seconds and reports a distribution.
+     *
+     * Per-axis means are reported alongside the magnitude so orientation can be checked: turn
+     * the wrist between runs and the axes should redistribute completely while the magnitude
+     * stays put. If the magnitude moves with orientation, the axes are not what we think they
+     * are and no threshold derived from them would mean anything.
+     */
+    private fun diagnoseAccel(dataPoints: List<DataPoint>) {
+        if (accelKeysLogged) return
+
+        for (point in dataPoints) {
+            val ax = point.valueOrNull(ValueKey.AccelerometerSet.ACCELEROMETER_X) ?: continue
+            val ay = point.valueOrNull(ValueKey.AccelerometerSet.ACCELEROMETER_Y) ?: continue
+            val az = point.valueOrNull(ValueKey.AccelerometerSet.ACCELEROMETER_Z) ?: continue
+            if (calibrationSamples.isEmpty()) calibrationStartedAtMs = point.timestamp
+            calibrationSamples += Triple(ax, ay, az)
+            calibrationLastAtMs = point.timestamp
+        }
+
+        val elapsed = calibrationLastAtMs - calibrationStartedAtMs
+        if (calibrationSamples.size < MIN_GRAVITY_SAMPLES || elapsed < GRAVITY_WINDOW_MS) return
+
+        accelKeysLogged = true
+        val magnitudes = calibrationSamples.map { (x, y, z) ->
+            kotlin.math.sqrt(x.toDouble() * x + y.toDouble() * y + z.toDouble() * z)
+        }
+        val mean = magnitudes.average()
+        val spread = kotlin.math.sqrt(magnitudes.sumOf { (it - mean) * (it - mean) } / magnitudes.size)
+        val hz = if (elapsed > 0) (magnitudes.size - 1) * 1000.0 / elapsed else 0.0
+
+        Log.i(
+            TAG,
+            ("GRAVITY REFERENCE over ${magnitudes.size} samples in ${elapsed}ms (%.1f Hz): " +
+                "magnitude mean=%.1f sd=%.1f min=%.1f max=%.1f")
+                .format(hz, mean, spread, magnitudes.min(), magnitudes.max())
+        )
+        Log.i(
+            TAG,
+            ("GRAVITY REFERENCE axis means: x=%.1f y=%.1f z=%.1f. " +
+                "If the wrist was still, set MotionConfig.GRAVITY_COUNTS = %.0f")
+                .format(
+                    calibrationSamples.map { it.first }.average(),
+                    calibrationSamples.map { it.second }.average(),
+                    calibrationSamples.map { it.third }.average(),
+                    mean
+                )
+        )
+        calibrationSamples.clear()
     }
 
     private fun HealthTracker.withListener(
@@ -369,7 +503,12 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         const val PPG_BUFFER = 256
         const val ECG_BUFFER = 256
         const val HR_BUFFER = 32
+        const val ACCEL_BUFFER = 256
         const val ERROR_BUFFER = 8
+
+        /** Long enough that sensor noise averages out rather than being read as the value. */
+        const val GRAVITY_WINDOW_MS = 5_000L
+        const val MIN_GRAVITY_SAMPLES = 50
         const val PPG_STATUS_UNKNOWN = -1
         const val IBI_STATUS_VALID = 0
     }

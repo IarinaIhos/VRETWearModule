@@ -164,6 +164,16 @@ class SessionRepositoryImpl(
                 sensorDataSource.startHr()
                 setState(SessionState.Active)
                 Log.i(TAG, "startSession: active and streaming")
+
+                /*
+                 * Motion is set up last, after the session is already live and reported.
+                 *
+                 * It qualifies the PPG rather than replacing it, so nothing about it is worth
+                 * delaying the clinical signal for. Opening its channel before the trackers
+                 * started meant a phone that was slow to answer held up PPG itself — the
+                 * session recorded nothing at all rather than recording without motion.
+                 */
+                startMotionQuietly(nodeId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -190,6 +200,7 @@ class SessionRepositoryImpl(
                 sensorDataSource.startPpg()
                 sensorDataSource.startHr()
                 setState(SessionState.Active)
+                startMotionQuietly(nodeId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -210,9 +221,28 @@ class SessionRepositoryImpl(
         }
     }
 
+    /**
+     * Best effort, and never allowed to fail a session.
+     *
+     * A session without motion is the system as it was before motion existed: every window
+     * fully trusted. A session that failed to start because motion could not be set up is a
+     * strictly worse outcome than that, so nothing here is permitted to propagate.
+     */
+    private suspend fun startMotionQuietly(nodeId: String) {
+        runCatching {
+            channelDataSource.openAccelChannel(nodeId)
+            sensorDataSource.startAccel()
+        }.onFailure {
+            Log.w(TAG, "Motion capture unavailable, continuing without it: ${it.message}")
+        }
+    }
+
     private fun launchStreams(nodeId: String) {
         streamJobs += scope.launch {
             sensorDataSource.getPpgFlow().collect { channelDataSource.sendPpgPacket(it) }
+        }
+        streamJobs += scope.launch {
+            sensorDataSource.getAccelFlow().collect { channelDataSource.sendAccelPacket(it) }
         }
         streamJobs += scope.launch {
             sensorDataSource.getHrFlow().collect { channelDataSource.sendHrPacket(nodeId, it) }
@@ -233,6 +263,7 @@ class SessionRepositoryImpl(
         streamJobs.clear()
         sensorDataSource.stopAll()
         channelDataSource.closePpgChannel()
+        channelDataSource.closeAccelChannel()
         serviceController.stop()
     }
 

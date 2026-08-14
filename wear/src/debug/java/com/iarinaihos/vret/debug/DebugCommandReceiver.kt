@@ -32,6 +32,7 @@ class DebugCommandReceiver : BroadcastReceiver() {
         Log.i(TAG, "DEBUG_CMD $command")
 
         val repository = WearAppContainer.getSessionRepository(context)
+        val sensors = WearAppContainer.getSensorDataSource(context)
         scope.launch {
             when (command) {
                 "CALIBRATE" -> repository.beginCalibration()
@@ -39,6 +40,23 @@ class DebugCommandReceiver : BroadcastReceiver() {
                 "PAUSE" -> repository.pauseSession()
                 "RESUME" -> repository.resumeSession()
                 "STOP" -> repository.stopSession()
+
+                /*
+                 * Accelerometer only, so the gravity reference can be measured without a
+                 * calibration profile, a paired phone or a session. Reports its summary after a
+                 * few seconds and then goes quiet; re-issue it to measure another orientation.
+                 */
+                "ACCEL" -> {
+                    sensors.connect()
+                    sensors.startAccel()
+                    Log.i(TAG, "ACCEL diagnostic running - hold the watch still")
+                }
+
+                "ACCEL_STOP" -> {
+                    sensors.stopAll()
+                    Log.i(TAG, "ACCEL diagnostic stopped")
+                }
+
                 else -> Log.w(TAG, "Unknown DEBUG_CMD: $command")
             }
         }

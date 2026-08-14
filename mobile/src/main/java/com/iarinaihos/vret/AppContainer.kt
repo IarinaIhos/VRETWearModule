@@ -14,8 +14,25 @@ import com.iarinaihos.vret.data.message.MessageDataSourceImpl
 import com.iarinaihos.vret.data.simulation.SimulatedWatch
 import com.iarinaihos.vret.domain.repository.CalibrationRepositoryImpl
 import com.iarinaihos.vret.domain.repository.SessionRepositoryImpl
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 
 object AppContainer {
+
+    /**
+     * Where streamed channels are read, for the life of the process.
+     *
+     * A channel reader runs until the watch closes the channel — minutes, a whole session. The
+     * `WearableListenerService` that receives `onChannelOpened` is destroyed within moments of
+     * that callback returning, so a scope owned by the service takes the reader down with it
+     * partway through, and the watch is left writing into a stream nobody is draining.
+     *
+     * That failure is timing-dependent, which is what makes it so misleading: the same build
+     * reads a full session one run and stalls the channel open the next. Reading on a
+     * process-lifetime scope removes the race rather than making it rarer.
+     */
+    val channelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var authRepository: AuthRepository? = null
     private var messageDataSource: MessageDataSourceImpl? = null

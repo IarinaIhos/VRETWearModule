@@ -39,7 +39,16 @@ data class Alert(
     val baseline: Double,
     val threshold: Double,
     val level: AlertLevel,
-    val suggestedActions: List<TherapistAction>
+    val suggestedActions: List<TherapistAction>,
+    /**
+     * True when this report was carried through a window whose beat timing could not be
+     * trusted, rather than measured from one that could.
+     *
+     * Recorded because the two are indistinguishable afterwards and mean different things: a
+     * measured alert is evidence about the patient, a held one is evidence that the system was
+     * unwilling to withdraw an earlier claim while it could not see.
+     */
+    val held: Boolean = false
 ) {
     /** Signed percentage change from baseline; negative means the metric fell. */
     val percentFromBaseline: Double

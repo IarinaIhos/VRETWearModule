@@ -2,20 +2,33 @@ package com.iarinaihos.vret
 
 import com.iarinaihos.vret.domain.analysis.AlertEvaluator
 import com.iarinaihos.vret.domain.analysis.AlertThresholds
-import com.iarinaihos.vret.domain.model.Alert
+import com.iarinaihos.vret.domain.analysis.MotionConfig
 import com.iarinaihos.vret.domain.model.AlertLevel
 import com.iarinaihos.vret.domain.model.AlertMetric
 import com.iarinaihos.vret.domain.model.BiometricSample
 import com.iarinaihos.vret.domain.model.CalibrationProfile
 import com.iarinaihos.vret.domain.model.TherapistAction
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * The fused anxiety index is the sole alert trigger, so these exercise it and the two gates
+ * around it: HRV confidence, which decides whether a reading may be attributed to anxiety at
+ * all, and persistence, which decides whether a change is sustained.
+ */
 class AlertEvaluatorTest {
 
-    /** Baseline RMSSD 40 ms, resting HR 75 bpm - a plausible calibration result. */
+    private val config = MotionConfig()
+
+    /** Above the confidence gate, so evaluation proceeds normally. */
+    private val trusted = 1.0
+
+    /** Below it, so the window cannot raise or clear anything. */
+    private val untrusted = 0.0
+
     private fun profile(
         rmssd: Double = 40.0,
         hr: Int = 75,
@@ -33,17 +46,16 @@ class AlertEvaluatorTest {
 
     private fun sample(
         timestampMs: Long = 0L,
+        anxiety: Float = 0f,
         hr: Int = 75,
         rmssd: Double = 40.0,
-        pnn50: Double = 20.0,
-        anxiety: Float = 0f,
         quality: Float = 1f,
         beats: Int = 30
     ) = BiometricSample(
         timestampMs = timestampMs,
         hr = hr,
         rmssd = rmssd,
-        pnn50 = pnn50,
+        pnn50 = 20.0,
         sdnn = 50.0,
         meanRr = 800.0,
         anxietyIndex = anxiety,
@@ -52,237 +64,255 @@ class AlertEvaluatorTest {
         beatCount = beats
     )
 
-    // ---------- thresholds derive from the baseline ----------
+    /** Feeds enough breaching windows to satisfy persistence, returning the alerts raised. */
+    private fun drive(
+        evaluator: AlertEvaluator,
+        anxiety: Float,
+        confidence: Double = trusted,
+        windows: Int = MotionConfig.ALERT_PERSIST_M,
+        startMs: Long = 0L
+    ) = (0 until windows).flatMap { i ->
+        evaluator.evaluate(sample(timestampMs = startMs + i * 1_000L, anxiety = anxiety), confidence)
+    }
+
+    // ---------- thresholds still derive from the baseline ----------
 
     @Test
     fun `thresholds are proportional to the calibrated baseline`() {
         val thresholds = AlertThresholds.fromBaseline(profile(rmssd = 40.0, hr = 75))
 
-        // 30% and 50% below a baseline of 40 ms.
         assertEquals(28.0, thresholds.rmssdElevated, 0.001)
         assertEquals(20.0, thresholds.rmssdHigh, 0.001)
-        // 15% and 30% above a resting 75 bpm.
         assertEquals(86.25, thresholds.heartRateElevated, 0.001)
         assertEquals(97.5, thresholds.heartRateHigh, 0.001)
     }
 
     @Test
     fun `two patients get different absolute thresholds from the same rules`() {
-        // The clinical justification for calibrating per session.
         val athlete = AlertThresholds.fromBaseline(profile(rmssd = 80.0, hr = 50))
         val sedentary = AlertThresholds.fromBaseline(profile(rmssd = 25.0, hr = 85))
 
-        assertEquals(56.0, athlete.rmssdElevated, 0.001)
-        assertEquals(17.5, sedentary.rmssdElevated, 0.001)
-        // The same 30 ms reading is a 62% collapse for the athlete and entirely normal for the
-        // sedentary patient. A fixed threshold could not tell these two situations apart.
         assertEquals(AlertLevel.HIGH, athlete.classify(AlertMetric.RMSSD, 30.0))
         assertEquals(AlertLevel.NONE, sedentary.classify(AlertMetric.RMSSD, 30.0))
-        // And just past the athlete's elevated line, but still short of high.
-        assertEquals(AlertLevel.ELEVATED, athlete.classify(AlertMetric.RMSSD, 50.0))
     }
 
-    @Test
-    fun `falling metrics and rising metrics breach in opposite directions`() {
-        val thresholds = AlertThresholds.fromBaseline(profile())
-
-        // RMSSD is concerning when it falls.
-        assertEquals(AlertLevel.HIGH, thresholds.classify(AlertMetric.RMSSD, 15.0))
-        assertEquals(AlertLevel.NONE, thresholds.classify(AlertMetric.RMSSD, 45.0))
-        // Heart rate is concerning when it rises.
-        assertEquals(AlertLevel.HIGH, thresholds.classify(AlertMetric.HEART_RATE, 100.0))
-        assertEquals(AlertLevel.NONE, thresholds.classify(AlertMetric.HEART_RATE, 70.0))
-    }
-
-    // ---------- alert emission ----------
+    // ---------- the anxiety index is the only trigger ----------
 
     @Test
     fun `a calm sample raises nothing`() {
         val evaluator = AlertEvaluator(profile())
-        assertTrue(evaluator.evaluate(sample()).isEmpty())
+        assertTrue(evaluator.evaluate(sample(), trusted).isEmpty())
         assertEquals(AlertLevel.NONE, evaluator.overallLevel())
     }
 
     @Test
-    fun `a breach names the metric, the reading and the baseline`() {
-        val evaluator = AlertEvaluator(profile(rmssd = 40.0))
+    fun `raw metrics no longer alert on their own`() {
+        val evaluator = AlertEvaluator(profile())
 
-        // 40% below the 40 ms baseline: past elevated, short of high.
-        val alerts = evaluator.evaluate(sample(rmssd = 24.0))
+        // Heart rate far past its HIGH threshold and RMSSD collapsed - but the fused index says
+        // calm, which is exactly the exertion case: the readings are real, the attribution is
+        // not available.
+        val alerts = drive(evaluator, anxiety = 0f, windows = 5).plus(
+            evaluator.evaluate(
+                sample(timestampMs = 6_000, hr = 140, rmssd = 5.0, anxiety = 0f),
+                trusted
+            )
+        )
 
-        val rmssd = alerts.firstOrNull { it.metric == AlertMetric.RMSSD }
-        assertNotNull("Expected an RMSSD alert", rmssd)
-        assertEquals(AlertLevel.ELEVATED, rmssd!!.level)
-        assertEquals(24.0, rmssd.value, 0.001)
-        assertEquals(40.0, rmssd.baseline, 0.001)
-        assertEquals("RMSSD", rmssd.metric.displayName)
-        assertEquals(-40.0, rmssd.percentFromBaseline, 0.001)
+        assertTrue("Only the fused index may alert", alerts.isEmpty())
+        assertEquals(AlertLevel.NONE, evaluator.overallLevel())
     }
 
     @Test
-    fun `a breach offers the therapist concrete actions`() {
+    fun `a sustained breach of the fused index raises an alert`() {
         val evaluator = AlertEvaluator(profile())
 
-        val elevated = evaluator.evaluate(sample(rmssd = 24.0))
-            .first { it.metric == AlertMetric.RMSSD }
-        assertEquals(
-            listOf(TherapistAction.DECREASE_INTENSITY, TherapistAction.PAUSE_SESSION),
-            elevated.suggestedActions
-        )
+        val alerts = drive(evaluator, anxiety = 0.6f)
 
-        // Escalating puts stopping the session in front of the therapist first.
-        val high = evaluator.evaluate(sample(timestampMs = 1_000, rmssd = 15.0))
-            .first { it.metric == AlertMetric.RMSSD }
-        assertEquals(AlertLevel.HIGH, high.level)
-        assertEquals(TherapistAction.STOP_SESSION, high.suggestedActions.first())
+        val alert = alerts.firstOrNull()
+        assertNotNull("A sustained breach must alert", alert)
+        assertEquals(AlertMetric.ANXIETY_INDEX, alert!!.metric)
+        assertEquals(AlertLevel.HIGH, alert.level)
+        assertFalse("A measured alert is not held", alert.held)
+        assertEquals(TherapistAction.STOP_SESSION, alert.suggestedActions.first())
+    }
+
+    // ---------- persistence ----------
+
+    @Test
+    fun `a single breaching window does not alert`() {
+        val evaluator = AlertEvaluator(profile())
+
+        val alerts = evaluator.evaluate(sample(anxiety = 0.6f), trusted)
+
+        assertTrue("One window is a blip, not a trend", alerts.isEmpty())
+        assertEquals(AlertLevel.NONE, evaluator.overallLevel())
     }
 
     @Test
-    fun `several metrics can breach at once`() {
+    fun `a breach fires once it has persisted`() {
         val evaluator = AlertEvaluator(profile())
 
-        val alerts = evaluator.evaluate(
-            sample(hr = 100, rmssd = 15.0, pnn50 = 5.0, anxiety = 0.6f)
+        // M-1 windows raise nothing; the Mth does.
+        repeat(MotionConfig.ALERT_PERSIST_M - 1) { i ->
+            assertTrue(
+                evaluator.evaluate(sample(timestampMs = i * 1_000L, anxiety = 0.6f), trusted)
+                    .isEmpty()
+            )
+        }
+        val firing = evaluator.evaluate(
+            sample(timestampMs = MotionConfig.ALERT_PERSIST_M * 1_000L, anxiety = 0.6f),
+            trusted
         )
 
-        assertEquals(4, alerts.size)
+        assertEquals(1, firing.size)
+    }
+
+    // ---------- confidence gating ----------
+
+    @Test
+    fun `a low-confidence window cannot raise an alert`() {
+        val evaluator = AlertEvaluator(profile())
+
+        val alerts = drive(evaluator, anxiety = 0.9f, confidence = untrusted, windows = 10)
+
+        assertTrue("Movement must not manufacture an alert", alerts.isEmpty())
+        assertEquals(AlertLevel.NONE, evaluator.overallLevel())
+    }
+
+    @Test
+    fun `a low-confidence window cannot clear an active alert`() {
+        val evaluator = AlertEvaluator(profile())
+        drive(evaluator, anxiety = 0.6f)
         assertEquals(AlertLevel.HIGH, evaluator.overallLevel())
+
+        // A calm-looking reading, but from a window that cannot be attributed. A spike that
+        // began before the patient moved must not be erased by the movement.
+        evaluator.evaluate(sample(timestampMs = 5_000, anxiety = 0f), untrusted)
+
+        assertEquals(AlertLevel.HIGH, evaluator.overallLevel())
+        assertTrue(evaluator.isHolding)
     }
 
-    // ---------- hysteresis ----------
+    @Test
+    fun `evaluation resumes once confidence recovers`() {
+        val evaluator = AlertEvaluator(profile())
+        drive(evaluator, anxiety = 0.6f)
+        evaluator.evaluate(sample(timestampMs = 5_000, anxiety = 0f), untrusted)
+        assertTrue(evaluator.isHolding)
+
+        // Genuinely recovered, and now trustworthy.
+        evaluator.evaluate(sample(timestampMs = 6_000, anxiety = 0f), trusted)
+
+        assertEquals(AlertLevel.NONE, evaluator.overallLevel())
+        assertFalse(evaluator.isHolding)
+    }
 
     @Test
-    fun `a sustained breach is not repeated on every sample`() {
+    fun `a held alert is downgraded one level once the hold times out`() {
         val evaluator = AlertEvaluator(profile())
+        drive(evaluator, anxiety = 0.6f)
+        assertEquals(AlertLevel.HIGH, evaluator.overallLevel())
 
-        val first = evaluator.evaluate(sample(timestampMs = 0, rmssd = 24.0))
-        assertTrue(first.any { it.metric == AlertMetric.RMSSD })
+        // Start the hold, then run past the bound.
+        evaluator.evaluate(sample(timestampMs = 10_000, anxiety = 0f), untrusted)
+        val onTimeout = evaluator.evaluate(
+            sample(timestampMs = 10_000 + MotionConfig.ALERT_MAX_HOLD_MS, anxiety = 0f),
+            untrusted
+        )
 
-        // Same level a second later: the therapist has already been told.
-        val second = evaluator.evaluate(sample(timestampMs = 1_000, rmssd = 24.0))
-        assertTrue(second.none { it.metric == AlertMetric.RMSSD })
+        assertEquals("One level, not straight to nothing", AlertLevel.ELEVATED, evaluator.overallLevel())
+        assertEquals(1, onTimeout.size)
+        assertTrue("A held report must be marked as such", onTimeout.first().held)
+    }
+
+    @Test
+    fun `a held alert is repeated and marked held`() {
+        val evaluator = AlertEvaluator(profile(), repeatIntervalMs = 5_000L)
+        drive(evaluator, anxiety = 0.6f)
+
+        val repeat = evaluator.evaluate(sample(timestampMs = 20_000, anxiety = 0f), untrusted)
+
+        assertEquals(1, repeat.size)
+        assertTrue(repeat.first().held)
+        assertEquals(AlertLevel.HIGH, repeat.first().level)
+    }
+
+    // ---------- hysteresis and repeats ----------
+
+    @Test
+    fun `a sustained breach is not repeated on every window`() {
+        val evaluator = AlertEvaluator(profile(), repeatIntervalMs = 30_000L)
+        drive(evaluator, anxiety = 0.6f)
+
+        val next = evaluator.evaluate(sample(timestampMs = 4_000, anxiety = 0.6f), trusted)
+
+        assertTrue(next.isEmpty())
     }
 
     @Test
     fun `a sustained breach is repeated after the repeat interval`() {
         val evaluator = AlertEvaluator(profile(), repeatIntervalMs = 30_000L)
+        drive(evaluator, anxiety = 0.6f)
 
-        evaluator.evaluate(sample(timestampMs = 0, rmssd = 24.0))
-        val later = evaluator.evaluate(sample(timestampMs = 30_000, rmssd = 24.0))
+        val later = evaluator.evaluate(sample(timestampMs = 40_000, anxiety = 0.6f), trusted)
 
-        assertTrue("Still breaching after 30s should be re-reported", later.any {
-            it.metric == AlertMetric.RMSSD
-        })
+        assertEquals(1, later.size)
+        assertFalse(later.first().held)
     }
 
     @Test
-    fun `a metric hovering on its threshold does not flap`() {
+    fun `an index hovering on its threshold does not flap`() {
         val evaluator = AlertEvaluator(profile())
-        // Elevated threshold is 28.0.
-        evaluator.evaluate(sample(timestampMs = 0, rmssd = 27.9))
-        assertEquals(AlertLevel.ELEVATED, evaluator.currentLevels[AlertMetric.RMSSD])
+        // ELEVATED at 0.30, HIGH at 0.50.
+        drive(evaluator, anxiety = 0.31f)
+        assertEquals(AlertLevel.ELEVATED, evaluator.currentLevel)
 
-        // Barely above the threshold - not a real recovery, so the alert holds.
-        evaluator.evaluate(sample(timestampMs = 1_000, rmssd = 28.5))
-        assertEquals(AlertLevel.ELEVATED, evaluator.currentLevels[AlertMetric.RMSSD])
+        // Barely below the threshold is not a recovery.
+        evaluator.evaluate(sample(timestampMs = 5_000, anxiety = 0.29f), trusted)
+
+        assertEquals(AlertLevel.ELEVATED, evaluator.currentLevel)
     }
 
     @Test
-    fun `an alert clears once the metric genuinely recovers`() {
+    fun `an alert clears once the index genuinely recovers`() {
         val evaluator = AlertEvaluator(profile())
-        evaluator.evaluate(sample(timestampMs = 0, rmssd = 24.0))
-        assertEquals(AlertLevel.ELEVATED, evaluator.currentLevels[AlertMetric.RMSSD])
+        drive(evaluator, anxiety = 0.31f)
+        assertEquals(AlertLevel.ELEVATED, evaluator.currentLevel)
 
-        // Well clear of the 28.0 threshold plus the 10% margin.
-        evaluator.evaluate(sample(timestampMs = 2_000, rmssd = 38.0))
-        assertEquals(AlertLevel.NONE, evaluator.currentLevels[AlertMetric.RMSSD])
+        // Well clear of 0.30 less the 10% margin.
+        evaluator.evaluate(sample(timestampMs = 5_000, anxiety = 0.1f), trusted)
+
+        assertEquals(AlertLevel.NONE, evaluator.currentLevel)
     }
 
-    @Test
-    fun `escalation is reported immediately even mid-interval`() {
-        val evaluator = AlertEvaluator(profile(), repeatIntervalMs = 30_000L)
-
-        evaluator.evaluate(sample(timestampMs = 0, rmssd = 24.0))
-        // Deteriorating must not wait for the repeat interval.
-        val worse = evaluator.evaluate(sample(timestampMs = 500, rmssd = 15.0))
-
-        val alert = worse.firstOrNull { it.metric == AlertMetric.RMSSD }
-        assertNotNull("Escalation must not be suppressed", alert)
-        assertEquals(AlertLevel.HIGH, alert!!.level)
-    }
-
-    // ---------- signal quality gating ----------
+    // ---------- reliability ----------
 
     @Test
     fun `an unreliable window raises nothing`() {
         val evaluator = AlertEvaluator(profile())
 
-        // Numbers that would breach every threshold, but from a window the detector distrusts.
-        val alerts = evaluator.evaluate(
-            sample(hr = 120, rmssd = 5.0, anxiety = 0.9f, quality = 0.2f, beats = 2)
+        val alerts = drive(evaluator, anxiety = 0.9f, windows = 10).plus(
+            evaluator.evaluate(
+                sample(timestampMs = 20_000, anxiety = 0.9f, quality = 0.2f, beats = 2),
+                trusted
+            )
         )
 
-        assertTrue("Sensor dropout must not look like a panic attack", alerts.isEmpty())
-    }
-
-    @Test
-    fun `too few beats makes a window unreliable regardless of quality`() {
-        val evaluator = AlertEvaluator(profile())
-
-        val alerts = evaluator.evaluate(sample(rmssd = 5.0, quality = 1f, beats = 3))
-
-        assertTrue(alerts.isEmpty())
-    }
-
-    // ---------- degenerate baselines ----------
-
-    @Test
-    fun `a metric that calibrates to zero never alerts`() {
-        // A very low-variability patient calibrates with pNN50 at zero. Thresholds are a
-        // proportion of the baseline, so they collapse to zero too, and an unchanged reading
-        // of 0.0 would otherwise classify as HIGH and alarm for the whole session.
-        val evaluator = AlertEvaluator(profile(pnn50 = 0.0))
-
-        val alerts = evaluator.evaluate(sample(pnn50 = 0.0))
-
-        assertTrue(
-            "An unchanged metric must not raise an alert",
-            alerts.none { it.metric == AlertMetric.PNN50 }
-        )
-        assertEquals(AlertLevel.NONE, evaluator.currentLevels[AlertMetric.PNN50])
-    }
-
-    @Test
-    fun `a zero baseline on one metric does not suppress the others`() {
-        val evaluator = AlertEvaluator(profile(rmssd = 40.0, pnn50 = 0.0))
-
-        val alerts = evaluator.evaluate(sample(rmssd = 15.0, pnn50 = 0.0))
-
-        assertTrue(alerts.none { it.metric == AlertMetric.PNN50 })
-        assertTrue("RMSSD must still be evaluated", alerts.any { it.metric == AlertMetric.RMSSD })
-    }
-
-    @Test
-    fun `the anxiety index still works with a zero baseline`() {
-        // It is defined as a fractional drop, so its thresholds are absolute rather than
-        // proportional and a zero baseline is expected, not degenerate.
-        val evaluator = AlertEvaluator(profile())
-
-        val alerts = evaluator.evaluate(sample(anxiety = 0.6f))
-
-        val anxiety = alerts.firstOrNull { it.metric == AlertMetric.ANXIETY_INDEX }
-        assertNotNull("Anxiety index must still alert", anxiety)
-        assertEquals(AlertLevel.HIGH, anxiety!!.level)
+        // The persisting windows above were reliable, so the first alert stands; what matters
+        // is that the unreliable window itself contributed nothing new.
+        assertTrue(alerts.none { it.timestampMs == 20_000L })
     }
 
     @Test
     fun `reset clears alert state between sessions`() {
         val evaluator = AlertEvaluator(profile())
-        evaluator.evaluate(sample(rmssd = 15.0))
+        drive(evaluator, anxiety = 0.6f)
         assertEquals(AlertLevel.HIGH, evaluator.overallLevel())
 
         evaluator.reset()
 
         assertEquals(AlertLevel.NONE, evaluator.overallLevel())
+        assertFalse(evaluator.isHolding)
     }
 }

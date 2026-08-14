@@ -44,6 +44,27 @@ object WearAppContainer {
     @Volatile
     private var sessionRepository: SessionRepository? = null
 
+    @Volatile
+    private var sensorDataSource: SensorDataSource? = null
+
+    /**
+     * The sensor layer on its own, for diagnostics that must not drag a whole session with them.
+     *
+     * Measuring the gravity reference needs the accelerometer and nothing else — no calibration
+     * profile, no phone, no PPG. Routing that through `startSession` would make a one-constant
+     * measurement depend on every part of the system being healthy first, which is exactly
+     * backwards when the constant is what the rest depends on.
+     */
+    fun getSensorDataSource(context: Context): SensorDataSource {
+        val existing = sensorDataSource
+        if (existing != null) return existing
+        return synchronized(this) {
+            sensorDataSource ?: createSensorDataSource(context.applicationContext).also {
+                sensorDataSource = it
+            }
+        }
+    }
+
     fun getSessionRepository(context: Context): SessionRepository {
         val existing = sessionRepository
         if (existing != null) return existing
@@ -55,7 +76,9 @@ object WearAppContainer {
     }
 
     private fun build(appContext: Context): SessionRepository = SessionRepositoryImpl(
-        sensorDataSource = createSensorDataSource(appContext),
+        // Shared with the diagnostic accessor: two instances would mean two sets of trackers
+        // competing for the same hardware.
+        sensorDataSource = getSensorDataSource(appContext),
         channelDataSource = createChannelDataSource(appContext),
         serviceController = WearForegroundServiceController(appContext)
     )
