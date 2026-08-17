@@ -6,6 +6,7 @@ import com.iarinaihos.vret.data.dto.WatchJson
 import com.iarinaihos.vret.data.message.MessageDataSource
 import com.iarinaihos.vret.domain.analysis.AlertEvaluator
 import com.iarinaihos.vret.domain.analysis.AnxietyEstimator
+import com.iarinaihos.vret.domain.analysis.CadenceFilter
 import com.iarinaihos.vret.domain.analysis.HrvMetrics
 import com.iarinaihos.vret.domain.analysis.MotionConfidence
 import com.iarinaihos.vret.domain.analysis.MotionConfig
@@ -102,7 +103,9 @@ class SessionRepositoryImpl(
      * without anything downstream changing — see the motion-aware calibration work.
      */
     private var motionConfig = MotionConfig()
-    private val motionWindow = MotionWindow(motionConfig)
+
+    /** Rebuilt whenever [motionConfig] changes hands, so it scores with the current floor. */
+    private var motionWindow = MotionWindow(motionConfig)
 
     private var evaluator: AlertEvaluator? = null
     private var anxietyEstimator: AnxietyEstimator? = null
@@ -164,9 +167,19 @@ class SessionRepositoryImpl(
 
     // ---------------- calibration ----------------
 
-    override suspend fun beginCalibration() {
+    override suspend fun beginCalibration(moving: Boolean) {
         transitionLock.withLock {
             if (_sessionPhase.value == SessionPhase.CALIBRATING) return
+
+            // Phase B extends a resting baseline; without one there is nothing to extend and
+            // no artefact figure to define. Not a failure of the phone - just premature - so
+            // it reports over the sensor-error banner rather than wrecking the session phase.
+            if (moving && !calibrationRepository.hasValidProfile()) {
+                _sensorError.value =
+                    "Run the resting calibration first - the movement phase extends it."
+                return
+            }
+
             val nodeId = resolveWatch() ?: run {
                 fail("Watch not reachable. Check that it is paired and nearby.")
                 return
@@ -178,11 +191,13 @@ class SessionRepositoryImpl(
             // Otherwise the previous run's summary is replayed the instant the new collector
             // subscribes, ending this calibration before any ECG has arrived.
             messageDataSource.resetReplayedState()
-            calibrationRepository.reset()
+            // Phase A starts a fresh calibration; Phase B must not wipe the resting baseline
+            // it is about to be measured against.
+            if (!moving) calibrationRepository.reset()
             _sensorError.value = null
             _sessionPhase.value = SessionPhase.CALIBRATING
 
-            calibrationJob = scope.launch { runPpgCalibration(nodeId) }
+            calibrationJob = scope.launch { runPpgCalibration(nodeId, moving) }
         }
     }
 
@@ -197,9 +212,10 @@ class SessionRepositoryImpl(
      * Reuses the session's own PPG stream rather than a dedicated watch command, so the watch
      * needs no change.
      */
-    private suspend fun runPpgCalibration(nodeId: String) {
+    private suspend fun runPpgCalibration(nodeId: String, moving: Boolean) {
         val green = mutableListOf<Int>()
         val status = mutableListOf<Int>()
+        val motionG = mutableListOf<Double>()
         var firstMs = 0L
         var lastMs = 0L
 
@@ -219,6 +235,28 @@ class SessionRepositoryImpl(
             }
         }
 
+        // Motion is captured during both calibration phases: Phase A measures this patient's
+        // still-wrist floor, Phase B their calm walking level. The watch already streams the
+        // accelerometer during any capture; until now calibration simply discarded it.
+        val accelCollector = scope.launch {
+            channelDataSource.getAccelStream().collect { raw ->
+                val packet = WatchJson.accel(raw) ?: return@collect
+                val count = packet.sampleCount
+                if (count == 0) return@collect
+                bufferLock.withLock {
+                    for (i in 0 until count) {
+                        val x = packet.x[i].toDouble()
+                        val y = packet.y[i].toDouble()
+                        val z = packet.z[i].toDouble()
+                        val magnitude = kotlin.math.sqrt(x * x + y * y + z * z)
+                        motionG.add(
+                            kotlin.math.abs(magnitude / motionConfig.gravityCounts - 1.0)
+                        )
+                    }
+                }
+            }
+        }
+
         try {
             messageDataSource.sendCommand(nodeId, CMD_START)
             for (remaining in CALIBRATION_SECONDS - 1 downTo 0) {
@@ -226,35 +264,93 @@ class SessionRepositoryImpl(
                 _calibrationSecondsRemaining.value = remaining
             }
             collector.cancelAndJoin()
+            accelCollector.cancelAndJoin()
             messageDataSource.sendCommand(nodeId, CMD_STOP)
 
             val samples = bufferLock.withLock { green.toList() }
             val statuses = bufferLock.withLock { status.toList() }
+            val motion = bufferLock.withLock { motionG.toList() }
             // Derived from real arrival times rather than assumed, so a throttled or delayed
             // stream does not silently distort every interval.
             val spanMs = (lastMs - firstMs).coerceAtLeast(1L)
             val effectiveHz = ((samples.size - 1) * 1000.0 / spanMs).roundToInt()
                 .coerceIn(MIN_PPG_HZ, MAX_PPG_HZ)
 
+            val motionLevel = if (motion.isEmpty()) null else motion.average()
+            val mFloor = if (motion.isEmpty()) null else percentile(motion, 0.95)
             Log.i(
                 TAG,
-                "PPG calibration captured ${samples.size} samples over ${spanMs / 1000}s " +
-                    "(~$effectiveHz Hz)"
+                ("PPG %s calibration captured ${samples.size} samples over ${spanMs / 1000}s " +
+                    "(~$effectiveHz Hz), motion %s over ${motion.size} accel samples").format(
+                    if (moving) "moving" else "resting",
+                    motionLevel?.let { "mean %.4fg p95 %.4fg".format(it, mFloor) } ?: "absent"
+                )
             )
 
-            val ok = calibrationRepository.computeFromPpg(samples, statuses, effectiveHz)
-            _sessionPhase.value = if (ok) SessionPhase.READY else SessionPhase.ERROR
-            if (!ok) {
-                _sensorError.value =
-                    "Could not find a stable pulse. Wear the watch snugly and stay still."
+            if (moving) {
+                val ok = calibrationRepository.computeMovingFromPpg(
+                    samples, statuses, effectiveHz, motionLevel
+                )
+                // Success or failure, Phase A stands and the console returns to `calibrated`.
+                // ERROR here would read as "calibration abandoned" and hide a perfectly valid
+                // resting baseline behind a failed optional extension.
+                _sessionPhase.value = SessionPhase.READY
+                if (ok) {
+                    deriveMotionConfig()
+                } else {
+                    _sensorError.value =
+                        "The movement calibration was rejected - the resting baseline is " +
+                            "unchanged. Try again, walking steadily with the arm relaxed."
+                }
+            } else {
+                val ok = calibrationRepository.computeRestingFromPpg(
+                    samples, statuses, effectiveHz, motionLevel, mFloor
+                )
+                _sessionPhase.value = if (ok) SessionPhase.READY else SessionPhase.ERROR
+                if (ok) {
+                    deriveMotionConfig()
+                } else {
+                    _sensorError.value =
+                        "Could not find a stable pulse. Wear the watch snugly and stay still."
+                }
             }
         } catch (e: CancellationException) {
             collector.cancel()
+            accelCollector.cancel()
             throw e
         } catch (e: Exception) {
             collector.cancelAndJoin()
+            accelCollector.cancelAndJoin()
             fail("Calibration failed: ${e.message}")
         }
+    }
+
+    /**
+     * Replaces the generic motion bands with ones derived from this patient's own calibration.
+     *
+     * Done here rather than at session start so the very first session after calibrating
+     * already runs on the patient's numbers, and logged so the substitution is visible.
+     */
+    private fun deriveMotionConfig() {
+        val cal = calibrationRepository.motionCalibration.value ?: return
+        motionConfig = MotionConfig.fromCalibration(cal, motionConfig)
+        Log.i(
+            TAG,
+            ("Per-patient motion config: mFloor=%.4fg hrvBand=%.3f..%.3fg " +
+                "hrBand=%.3f..%.3fg").format(
+                motionConfig.mFloor,
+                motionConfig.motionLowHrv,
+                motionConfig.motionHighHrv,
+                motionConfig.motionLowHr,
+                motionConfig.motionHighHr
+            )
+        )
+    }
+
+    private fun percentile(values: List<Double>, fraction: Double): Double {
+        val sorted = values.sorted()
+        val index = ((sorted.size - 1) * fraction).toInt().coerceIn(0, sorted.size - 1)
+        return sorted[index]
     }
 
     /**
@@ -346,7 +442,9 @@ class SessionRepositoryImpl(
             calibrationJob?.cancel()
             calibrationJob = null
             ppgWindow.clear()
-            motionWindow.clear()
+            // Rebuilt rather than cleared, so the session scores against the per-patient floor
+            // calibration just derived instead of the defaults the old instance was born with.
+            motionWindow = MotionWindow(motionConfig)
             alignmentLogged = false
             lastAnalysedEndMs = 0L
             stillWindows = 0
@@ -355,9 +453,14 @@ class SessionRepositoryImpl(
             _latestSample.value = null
             // Thresholds come from this patient's own baseline, so the evaluator is rebuilt
             // per session rather than reused across patients.
-            evaluator = AlertEvaluator(profile)
-            // Carries the smoothed estimate across windows, so it is per-session too.
-            anxietyEstimator = AnxietyEstimator(profile, motionConfig)
+            evaluator = AlertEvaluator(profile, config = motionConfig)
+            // Carries the smoothed estimate across windows, so it is per-session too. Handed
+            // the motion calibration so its baselines can follow the patient's activity.
+            anxietyEstimator = AnxietyEstimator(
+                profile,
+                motionConfig,
+                calibrationRepository.motionCalibration.value
+            )
             // Only started fresh here, not on resume, so a paused session stays one record.
             summaryBuilder = SessionSummaryBuilder(profile, System.currentTimeMillis())
             _lastSessionSummary.value = null
@@ -493,7 +596,47 @@ class SessionRepositoryImpl(
         // Gap-aware: successive differences are taken only between intervals that were adjacent
         // in the recording and both survived the artefact filter.
         val rmssd = HrvMetrics.rmssd(detection.series)
-        val hr = HrvMetrics.heartRate(intervals)
+
+        /*
+         * Heart rate through movement: cadence-informed peak rejection, HR path only.
+         *
+         * A minority of intervals matching the step period are steps read as beats, and pulling
+         * them out recovers the rate. HRV is left alone — its weight is already zero at these
+         * motion levels, and timing cannot be repaired by deletion. Only applied while moving:
+         * a still window has no cadence, and a spurious match against one would delete beats.
+         */
+        val cadence = motion?.cadenceHz
+        var hrSeries = detection.series
+        var cadenceRejected = 0
+        var cadenceAmbiguous = false
+        if (cadence != null && motion.motionLevel >= motionConfig.motionLowHr) {
+            val filtered = CadenceFilter.apply(detection.series, cadence)
+            cadenceAmbiguous = filtered.ambiguous
+            // Falls back to the unfiltered series when too little survives: a rate from two
+            // intervals is worse than a slightly contaminated one from twenty.
+            if (!filtered.ambiguous && filtered.rejected > 0 &&
+                filtered.series.size >= PpgBeatDetector.MIN_INTERVALS_FOR_HRV
+            ) {
+                hrSeries = filtered.series
+                cadenceRejected = filtered.rejected
+            }
+        }
+        val hr = HrvMetrics.heartRate(hrSeries.intervals)
+
+        if (cadenceRejected > 0 || cadenceAmbiguous) {
+            Log.i(
+                TAG,
+                ("cadence %.2fHz at %.3fg: %s").format(
+                    cadence,
+                    motion?.motionLevel ?: 0.0,
+                    if (cadenceAmbiguous) {
+                        "ambiguous - rhythm may genuinely be at cadence, nothing rejected"
+                    } else {
+                        "$cadenceRejected step-locked interval(s) removed from the HR path"
+                    }
+                )
+            )
+        }
 
         // The same measure that guards the calibration baseline, applied per window: does the
         // number of peaks found agree with the rhythm the surviving intervals describe?
@@ -505,7 +648,9 @@ class SessionRepositoryImpl(
 
         val sdnn = HrvMetrics.sdnn(intervals)
         val weights = MotionConfidence.weightsFor(motion, consistency, rmssd, sdnn, motionConfig)
-        val estimate = anxietyEstimator?.update(rmssd, hr, weights)
+        // Motion level travels into the estimator so its baselines can follow the patient's
+        // activity between the calibrated still and moving anchors.
+        val estimate = anxietyEstimator?.update(rmssd, hr, weights, motion?.motionLevel)
 
         recordMalikEffect(detection, motion, consistency, weights)
         logWindow(snapshot, motion, detection, consistency, rmssd, sdnn, weights)

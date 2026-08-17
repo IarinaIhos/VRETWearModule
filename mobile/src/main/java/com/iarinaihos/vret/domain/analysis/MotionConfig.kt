@@ -173,12 +173,23 @@ data class MotionConfig(
          */
         const val MOTION_LOW_HRV = 0.03
 
-        // TODO(Phase 5): set MOTION_HIGH_HRV to the detection-failure knee from the
-        //  motion-staircase test. The current value is a provisional band, not a measurement:
-        //  it happens to produce sensible weights at the two motion levels observed so far, but
-        //  the point where beat detection actually breaks has not been located yet. Every
-        //  window now logs motion, detection consistency, surviving intervals and RMSSD
-        //  together so consistency can be plotted against motion and the knee read off it.
+        /*
+         * Confirmed against the motion-staircase test (SM-R920, 2026-08-14) rather than guessed.
+         * Detection consistency against motion, from the per-window log:
+         *
+         *   0.071 g  1.016   intervals 34     intact
+         *   0.078 g  0.882   intervals 25     mild degradation begins
+         *   0.101 g  0.836   intervals 23
+         *   0.141 g  0.862   intervals 23     last partly-usable step
+         *   0.167 g  0.657   intervals 17     collapse
+         *   0.186 g  0.593   intervals 10
+         *
+         * Zeroing at 0.12 lands just before the collapse, inside the mildly-degraded band that
+         * the consistency term of w_quality already discounts. Raising it to the collapse point
+         * would trust windows the detector demonstrably cannot read. This is a *detector*
+         * property, not a patient property — per-patient calibration may tighten the low end of
+         * the band but must never raise this ceiling.
+         */
         const val MOTION_HIGH_HRV = 0.12
 
         const val MOTION_LOW_HR = 0.08
@@ -247,6 +258,56 @@ data class MotionConfig(
         const val ALERT_PERSIST_N = 5
         const val ALERT_PERSIST_M = 3
         const val ALERT_MAX_HOLD_MS = 60_000L
+
+        /*
+         * Cadence rejection (accelerometer-informed peak filtering, HR path only).
+         *
+         * An interval within CADENCE_TOLERANCE of the step period (or the stride period, its
+         * double) counts as cadence-locked. If at least CADENCE_AMBIGUOUS_FRACTION of a window's
+         * intervals are locked, nothing is rejected: the heart may genuinely be beating at the
+         * cadence — common at a brisk walk — and "most of your beats are artefact" is not a
+         * claim this filter is entitled to make. CADENCE_MIN_AUTOCORR is how periodic the motion
+         * must be before a cadence is believed at all.
+         */
+        const val CADENCE_TOLERANCE = 0.08
+        const val CADENCE_AMBIGUOUS_FRACTION = 0.5
+        const val CADENCE_MIN_AUTOCORR = 0.4
+        const val MIN_CADENCE_HZ = 0.7
+        const val MAX_CADENCE_HZ = 3.5
+
+        /**
+         * Derives this patient's motion bands from their own two calibration phases.
+         *
+         * Heuristics, stated as such:
+         *  - `mFloor` is Phase A's 95th percentile — the patient's real still-wrist level, which
+         *    folds in both sensor noise and their personal micro-movement.
+         *  - the HRV low band starts at three times that floor, clamped to a sane range, so a
+         *    naturally fidgety patient is not permanently half-trusted.
+         *  - the HRV *high* band is never raised: it is the detector's measured failure point,
+         *    a device property that a patient's walking style cannot improve.
+         *  - the HR band is anchored to Phase B's measured walking level when one exists, so
+         *    "moving as much as they did while calm" leaves heart rate trusted.
+         */
+        fun fromCalibration(
+            cal: com.iarinaihos.vret.domain.model.MotionCalibration,
+            base: MotionConfig = MotionConfig()
+        ): MotionConfig {
+            val lowHrv = (3.0 * cal.mFloorG).coerceIn(0.02, 0.05)
+            val highHrv = maxOf(base.motionHighHrv, lowHrv + 0.04)
+
+            val highHr = cal.movingLevelG
+                ?.let { (it * 1.4).coerceIn(0.25, 0.60) }
+                ?: base.motionHighHr
+            val lowHr = (highHr * 0.25).coerceAtLeast(lowHrv + 0.02)
+
+            return base.copy(
+                mFloor = cal.mFloorG.coerceAtLeast(0.005),
+                motionLowHrv = lowHrv,
+                motionHighHrv = highHrv,
+                motionLowHr = lowHr,
+                motionHighHr = highHr
+            )
+        }
 
         const val SMOOTHING_ALPHA = 0.3
     }

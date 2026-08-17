@@ -18,7 +18,14 @@
 export const COMMAND_TARGETS = ['PHONE', 'VR'] as const
 export type CommandTarget = (typeof COMMAND_TARGETS)[number]
 
-export const PHONE_COMMANDS = ['CALIBRATE', 'START', 'PAUSE', 'RESUME', 'STOP'] as const
+export const PHONE_COMMANDS = [
+  'CALIBRATE',
+  'CALIBRATE_MOVING',
+  'START',
+  'PAUSE',
+  'RESUME',
+  'STOP'
+] as const
 export type PhoneCommandType = (typeof PHONE_COMMANDS)[number]
 
 export const VR_COMMANDS = ['DECREASE_INTENSITY', 'INCREASE_INTENSITY'] as const

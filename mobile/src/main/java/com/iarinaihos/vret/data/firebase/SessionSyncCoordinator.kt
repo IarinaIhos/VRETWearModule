@@ -251,6 +251,15 @@ class SessionSyncCoordinator(
         }
 
         scope.launch {
+            calibrationRepository.motionCalibration.filterNotNull()
+                .distinctUntilChanged()
+                .collect { cal ->
+                    val sessionId = _boundSessionId.value ?: return@collect
+                    record.writeMotionCalibration(sessionId, cal)
+                }
+        }
+
+        scope.launch {
             sessionRepository.lastSessionSummary.filterNotNull()
                 .distinctUntilChanged()
                 .collect { summary ->

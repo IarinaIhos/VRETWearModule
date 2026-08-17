@@ -118,11 +118,38 @@ object HrvMetrics {
         return countedHr / intervalHr
     }
 
+    /**
+     * The same plausibility checks on already-computed values, for the windowed-median path
+     * where no single interval list exists to hand to [isPlausibleRestingBaseline].
+     */
+    fun isPlausibleRestingValues(hr: Int, rmssd: Double, sdnn: Double): Boolean =
+        hr in MIN_RESTING_HR..MAX_RESTING_HR &&
+            rmssd <= MAX_RESTING_RMSSD_MS &&
+            sdnn <= MAX_RESTING_SDNN_MS
+
+    /**
+     * The moving-capture gate. The resting bounds encode a seated assumption — HR capped at
+     * 120 would silently reject a perfectly healthy walking baseline — so Phase B is validated
+     * against limits that allow an upright, gently moving, *calm* person. Still bounds, not an
+     * absence of them: a walking capture that reads 180 bpm or an RMSSD in the hundreds is
+     * detection failure, not exercise.
+     */
+    fun isPlausibleMovingValues(hr: Int, rmssd: Double, sdnn: Double): Boolean =
+        hr in MIN_MOVING_HR..MAX_MOVING_HR &&
+            rmssd <= MAX_MOVING_RMSSD_MS &&
+            sdnn <= MAX_MOVING_SDNN_MS
+
     /** Resting bounds, deliberately generous - this rejects impossibilities, not outliers. */
     const val MIN_RESTING_HR = 35
     const val MAX_RESTING_HR = 120
     const val MAX_RESTING_RMSSD_MS = 200.0
     const val MAX_RESTING_SDNN_MS = 200.0
+
+    /** Moving bounds: an upright, calmly walking adult, with headroom but not absurdity. */
+    const val MIN_MOVING_HR = 40
+    const val MAX_MOVING_HR = 150
+    const val MAX_MOVING_RMSSD_MS = 250.0
+    const val MAX_MOVING_SDNN_MS = 250.0
 
     /** How far counted and interval-derived rates may diverge before detection is suspect. */
     const val MIN_DETECTION_CONSISTENCY = 0.80

@@ -6,6 +6,7 @@ import com.iarinaihos.vret.domain.analysis.MotionConfig
 import com.iarinaihos.vret.domain.analysis.MotionScore
 import com.iarinaihos.vret.domain.analysis.MotionWeights
 import com.iarinaihos.vret.domain.model.CalibrationProfile
+import com.iarinaihos.vret.domain.model.MotionCalibration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -145,6 +146,45 @@ class AnxietyEstimatorTest {
         }
 
         assertEquals(clean.current, corrupt.current, 0.0)
+    }
+
+    @Test
+    fun `baselines follow the patient between the still and moving anchors`() {
+        // Walking calmly, this patient's RMSSD sits at 30 and HR at 84 - measured, not assumed.
+        val movingProfile = profile.copy(baselineRmssd = 30.0, baselineHr = 84)
+        val cal = MotionCalibration(
+            mFloorG = 0.01,
+            stillLevelG = 0.01,
+            movingLevelG = 0.25,
+            movingProfile = movingProfile,
+            artefactPercent = -40.0
+        )
+
+        // The same physiological reading: RMSSD 30, HR 84 - i.e. exactly the calm-walking state.
+        val still = AnxietyEstimator(profile, MotionConfig(), cal)
+            .update(rmssd = 30.0, hr = 84, weights = trusted, motionLevel = 0.01)
+        val walking = AnxietyEstimator(profile, MotionConfig(), cal)
+            .update(rmssd = 30.0, hr = 84, weights = trusted, motionLevel = 0.25)
+
+        // Judged against the seated baseline it reads as arousal; judged against the
+        // activity-matched one it reads as the calm it actually is. This is the orthostatic
+        // false positive, closed.
+        assertTrue("at rest these numbers are genuinely elevated", still.raw > 0.3)
+        assertEquals("walking calmly, the same numbers are baseline", 0.0, walking.raw, 1e-6)
+    }
+
+    @Test
+    fun `without a moving baseline the seated one applies everywhere`() {
+        val calWithoutB = MotionCalibration(mFloorG = 0.01, stillLevelG = 0.01)
+        val estimator = AnxietyEstimator(profile, MotionConfig(), calWithoutB)
+
+        val atRest = estimator.update(rmssd = 30.0, hr = 84, weights = trusted, motionLevel = 0.01)
+        estimator.reset()
+        val moving = estimator.update(rmssd = 30.0, hr = 84, weights = trusted, motionLevel = 0.25)
+
+        // No Phase B means no activity matching - identical judgement at any motion level,
+        // which is exactly the pre-Phase-5 behaviour.
+        assertEquals(atRest.raw, moving.raw, 0.0)
     }
 
     @Test

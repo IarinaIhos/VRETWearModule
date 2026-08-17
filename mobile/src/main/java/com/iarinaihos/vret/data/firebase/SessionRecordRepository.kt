@@ -128,6 +128,43 @@ class SessionRecordRepository(
     }
 
     /**
+     * The two-phase motion calibration: Phase B's activity-matched baseline under
+     * `baselineMoving` (same field names as `baseline`, so one reader serves both) and the
+     * motion figures under `motionCalibration`. The artefact percentage is stored because it is
+     * a per-patient finding a report should be able to cite; nothing recomputes from it.
+     */
+    suspend fun writeMotionCalibration(
+        sessionId: String,
+        cal: com.iarinaihos.vret.domain.model.MotionCalibration
+    ) {
+        runCatching {
+            val fields = mutableMapOf<String, Any>(
+                "motionCalibration" to buildMap {
+                    put("mFloorG", cal.mFloorG)
+                    put("stillG", cal.stillLevelG)
+                    cal.movingLevelG?.let { put("movingG", it) }
+                    cal.artefactPercent?.let { put("artefactPercent", it) }
+                },
+                "updatedAt" to Timestamp(Date())
+            )
+            cal.movingProfile?.let { moving ->
+                fields["baselineMoving"] = mapOf(
+                    "rmssd" to moving.baselineRmssd,
+                    "meanRr" to moving.baselineMeanRR,
+                    "pnn50" to moving.baselinePnn50,
+                    "sdnn" to moving.baselineSdnn,
+                    "hr" to moving.baselineHr,
+                    "beatCount" to moving.beatCount,
+                    "samplingHz" to moving.samplingHz,
+                    "capturedAt" to Timestamp(Date(moving.timestampMs))
+                )
+            }
+            sessions.document(sessionId).set(fields, SetOptions.merge()).await()
+            Log.i(TAG, "Motion calibration written for $sessionId")
+        }.onFailure { Log.e(TAG, "Motion calibration write failed: ${it.message}") }
+    }
+
+    /**
      * Buffers a reading, flushing once the buffer spans [CHUNK_SPAN_MS].
      *
      * Unreliable readings are kept rather than dropped: the summary reports data coverage, and

@@ -1,6 +1,7 @@
 package com.iarinaihos.vret.domain.analysis
 
 import com.iarinaihos.vret.domain.model.CalibrationProfile
+import com.iarinaihos.vret.domain.model.MotionCalibration
 
 /**
  * One window's arousal estimate, and how much it should be believed.
@@ -36,7 +37,18 @@ data class AnxietyEstimate(
  */
 class AnxietyEstimator(
     private val profile: CalibrationProfile,
-    private val config: MotionConfig = MotionConfig()
+    private val config: MotionConfig = MotionConfig(),
+    /**
+     * The two-phase motion calibration, when one exists.
+     *
+     * With it, the baselines this estimator compares against *move with the patient*: at the
+     * still level they are Phase A's seated figures, at the calm-walking level Phase B's, and
+     * in between a linear blend. That closes the orthostatic false positive — standing up
+     * genuinely lowers RMSSD and raises HR, and judging a standing patient against a seated
+     * baseline reads that physiology as anxiety. Without Phase B everything behaves exactly as
+     * before: one seated baseline, applied everywhere.
+     */
+    private val motionCalibration: MotionCalibration? = null
 ) {
 
     private var smoothed: Double? = null
@@ -51,10 +63,12 @@ class AnxietyEstimator(
     fun update(
         rmssd: Double,
         hr: Int,
-        weights: MotionWeights
+        weights: MotionWeights,
+        /** Mean wrist motion for this window in g, or null when unknown. */
+        motionLevel: Double? = null
     ): AnxietyEstimate {
-        val fromHrv = HrvMetrics.anxietyIndex(rmssd, profile.baselineRmssd).toDouble()
-        val fromHr = anxietyFromHr(hr, profile.baselineHr)
+        val fromHrv = HrvMetrics.anxietyIndex(rmssd, matchedRmssdBaseline(motionLevel)).toDouble()
+        val fromHr = anxietyFromHr(hr, matchedHrBaseline(motionLevel))
 
         val total = weights.hr + weights.hrv
         val previous = smoothed
@@ -104,6 +118,30 @@ class AnxietyEstimator(
     }
 
     /**
+     * Where this window sits between the calibrated still and moving levels, 0..1, or null when
+     * activity matching is not possible — no Phase B, no motion data, or a degenerate pair.
+     */
+    private fun activityFraction(motionLevel: Double?): Double? {
+        val cal = motionCalibration ?: return null
+        val moving = cal.movingLevelG ?: return null
+        if (cal.movingProfile == null || motionLevel == null) return null
+        if (moving <= cal.stillLevelG) return null
+        return ((motionLevel - cal.stillLevelG) / (moving - cal.stillLevelG)).coerceIn(0.0, 1.0)
+    }
+
+    private fun matchedRmssdBaseline(motionLevel: Double?): Double {
+        val t = activityFraction(motionLevel) ?: return profile.baselineRmssd
+        val moving = motionCalibration?.movingProfile ?: return profile.baselineRmssd
+        return profile.baselineRmssd + t * (moving.baselineRmssd - profile.baselineRmssd)
+    }
+
+    private fun matchedHrBaseline(motionLevel: Double?): Double {
+        val t = activityFraction(motionLevel) ?: return profile.baselineHr.toDouble()
+        val moving = motionCalibration?.movingProfile ?: return profile.baselineHr.toDouble()
+        return profile.baselineHr + t * (moving.baselineHr - profile.baselineHr).toDouble()
+    }
+
+    /**
      * Heart-rate arousal, mapped onto the same scale the anxiety index already uses.
      *
      * Piecewise linear through the points the alert thresholds already define: a rise that would
@@ -113,8 +151,8 @@ class AnxietyEstimator(
      * would appear to change because the patient's wrist moved rather than because anything
      * physiological did.
      */
-    private fun anxietyFromHr(hr: Int, baselineHr: Int): Double {
-        if (baselineHr <= 0 || hr <= 0) return 0.0
+    private fun anxietyFromHr(hr: Int, baselineHr: Double): Double {
+        if (baselineHr <= 0.0 || hr <= 0) return 0.0
         val rise = hr.toDouble() / baselineHr - 1.0
         if (rise <= 0.0) return 0.0
 

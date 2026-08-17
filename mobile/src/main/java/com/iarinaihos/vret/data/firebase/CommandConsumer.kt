@@ -116,6 +116,7 @@ class CommandConsumer(
     private suspend fun execute(command: PhoneCommand) {
         when (command) {
             PhoneCommand.CALIBRATE -> sessionRepository.beginCalibration()
+            PhoneCommand.CALIBRATE_MOVING -> sessionRepository.beginCalibration(moving = true)
             PhoneCommand.START -> sessionRepository.startSession()
             PhoneCommand.PAUSE -> sessionRepository.pauseSession()
             PhoneCommand.RESUME -> sessionRepository.resumeSession()
@@ -128,7 +129,7 @@ class CommandConsumer(
      * the VR application, which reads the same node with `target: "VR"`.
      */
     private enum class PhoneCommand {
-        CALIBRATE, START, PAUSE, RESUME, STOP;
+        CALIBRATE, CALIBRATE_MOVING, START, PAUSE, RESUME, STOP;
 
         companion object {
             fun parse(raw: String): PhoneCommand? =

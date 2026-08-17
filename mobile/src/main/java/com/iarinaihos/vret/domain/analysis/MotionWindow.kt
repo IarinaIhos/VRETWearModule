@@ -99,12 +99,23 @@ class MotionWindow(
         if (selected.size < MIN_SAMPLES_FOR_SCORE) return null
 
         val active = selected.count { it > config.mFloor }
+        val level = selected.average()
+        val spanMs = endMs - startMs
+        val effectiveHz = if (spanMs > 0) (selected.size - 1) * 1000.0 / spanMs else 0.0
+
         return MotionScore(
-            motionLevel = selected.average(),
+            motionLevel = level,
             peakLevel = percentile(selected, PEAK_PERCENTILE),
             activeFraction = active.toDouble() / selected.size,
             sampleCount = selected.size,
-            spanMs = endMs - startMs
+            spanMs = spanMs,
+            // Only sought when there is enough movement to plausibly carry a rhythm; the
+            // autocorrelation of a still wrist is noise chasing noise.
+            cadenceHz = if (level > config.mFloor) {
+                MotionSpectrum.dominantCadenceHz(selected, effectiveHz)
+            } else {
+                null
+            }
         )
     }
 
@@ -149,5 +160,73 @@ data class MotionScore(
     /** Fraction of samples above the still-wrist floor, 0..1. */
     val activeFraction: Double,
     val sampleCount: Int,
-    val spanMs: Long
+    val spanMs: Long,
+    /**
+     * The dominant rhythmic frequency of the movement, in Hz, when one clearly exists.
+     *
+     * Walking swings the wrist at the step rate — squarely inside the PPG band-pass, where no
+     * filter can separate it from pulse by frequency. Knowing the cadence lets the HR path
+     * reject beats that are really steps. Null when the movement is arrhythmic or too weak.
+     */
+    val cadenceHz: Double? = null
 )
+
+/**
+ * Finds the step rate in a stretch of wrist motion, by autocorrelation.
+ *
+ * Autocorrelation rather than a Fourier bin because the question is "is there one dominant
+ * period, and what is it?" — a normalised autocorrelation peak answers both at once, and its
+ * height is a ready-made confidence measure: rhythmic walking scores far above the
+ * [MotionConfig.CADENCE_MIN_AUTOCORR] bar, fidgeting stays below it.
+ */
+object MotionSpectrum {
+
+    fun dominantCadenceHz(samples: List<Double>, hz: Double): Double? {
+        // A couple of strides minimum; less cannot establish periodicity.
+        if (hz <= 0.0 || samples.size < (hz * 3).toInt()) return null
+
+        val mean = samples.average()
+        val centered = DoubleArray(samples.size) { samples[it] - mean }
+        var r0 = 0.0
+        for (v in centered) r0 += v * v
+        if (r0 <= 1e-12) return null
+
+        val minLag = (hz / MotionConfig.MAX_CADENCE_HZ).roundToInt().coerceAtLeast(1)
+        val maxLag = (hz / MotionConfig.MIN_CADENCE_HZ).roundToInt()
+            .coerceAtMost(centered.size - 1)
+        if (maxLag <= minLag) return null
+
+        val correlations = DoubleArray(maxLag - minLag + 1)
+        var bestR = 0.0
+        for (lag in minLag..maxLag) {
+            var r = 0.0
+            for (i in 0 until centered.size - lag) r += centered[i] * centered[i + lag]
+            r /= r0
+            correlations[lag - minLag] = r
+            if (r > bestR) bestR = r
+        }
+        if (bestR < MotionConfig.CADENCE_MIN_AUTOCORR) return null
+
+        /*
+         * The *smallest* strong lag, not the strongest lag.
+         *
+         * A periodic signal correlates with itself at every multiple of its period, and the peak
+         * at twice the period is routinely as tall as the one at the period itself — taking the
+         * global maximum therefore reports the subharmonic: a 2 Hz walk read as 1 Hz, and the
+         * step-period rejection then aimed at the wrong intervals. The fundamental is the first
+         * lag that is both a local peak and nearly as strong as the best.
+         */
+        for (lag in minLag..maxLag) {
+            val i = lag - minLag
+            val r = correlations[i]
+            if (r < SUBHARMONIC_FRACTION * bestR) continue
+            val leftLower = i == 0 || correlations[i - 1] <= r
+            val rightLower = i == correlations.size - 1 || correlations[i + 1] <= r
+            if (leftLower && rightLower) return hz / lag
+        }
+        return null
+    }
+
+    /** How close to the tallest peak the fundamental's own peak must come. */
+    private const val SUBHARMONIC_FRACTION = 0.85
+}

@@ -173,6 +173,8 @@ function toDevice(value: unknown): SessionDevice | null {
 
 export function toSession(snapshot: DocumentSnapshot): Session {
   const data = snapshot.data() ?? {}
+  const motionCal = record(data['motionCalibration'])
+  const artefact = motionCal?.['artefactPercent']
   return {
     id: snapshot.id,
     patientId: str(data['patientId']),
@@ -183,6 +185,10 @@ export function toSession(snapshot: DocumentSnapshot): Session {
     startedAtMs: millisOrNull(data['startedAt']),
     endedAtMs: millisOrNull(data['endedAt']),
     baseline: toCalibrationProfile(data['baseline']),
+    // Same shape as `baseline` on purpose, so one mapper reads both.
+    movingBaseline: toCalibrationProfile(data['baselineMoving']),
+    movingArtefactPercent:
+      typeof artefact === 'number' && Number.isFinite(artefact) ? artefact : null,
     summary: toSessionSummary(data['summary']),
     device: toDevice(data['device'])
   }

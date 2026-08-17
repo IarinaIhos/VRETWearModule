@@ -74,6 +74,18 @@ export interface Session {
   readonly startedAtMs: number | null
   readonly endedAtMs: number | null
   readonly baseline: CalibrationProfile | null
+  /**
+   * The activity-matched baseline from the optional movement calibration: what this patient's
+   * variability looks like standing and walking calmly. Null when only the seated phase ran.
+   */
+  readonly movingBaseline: CalibrationProfile | null
+  /**
+   * How far RMSSD moves between sitting still and walking calmly, as a signed percentage.
+   *
+   * A per-patient finding, recorded so the reader of a report can judge how much of a
+   * session-start change is posture rather than anxiety. Never used as a correction.
+   */
+  readonly movingArtefactPercent: number | null
   readonly summary: SessionSummary | null
   readonly device: SessionDevice | null
 }

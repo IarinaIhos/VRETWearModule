@@ -53,6 +53,18 @@ export function SessionActions({
             <button type="button" className="btn go" disabled={busy} onClick={() => onSend('START')}>
               Begin session
             </button>
+            {/* Optional second phase: the patient stands or walks calmly, guided by the
+                therapist, and the capture yields their activity-matched baseline. The session
+                works without it — readings taken while moving are simply judged against the
+                seated baseline, which reads posture as arousal. */}
+            <button
+              type="button"
+              className="btn quiet"
+              disabled={busy}
+              onClick={() => onSend('CALIBRATE_MOVING')}
+            >
+              Movement calibration
+            </button>
             <button type="button" className="btn quiet" disabled={busy} onClick={() => onSend('CALIBRATE')}>
               Restart calibration
             </button>

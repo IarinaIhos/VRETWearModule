@@ -99,6 +99,79 @@ object BeatPlausibility {
 }
 
 /**
+ * Rejects intervals whose length matches the walking cadence, for the heart-rate path only.
+ *
+ * Step-frequency artefact is the one corruption the other filters cannot see: cadence sits
+ * inside the PPG band-pass, so a step masquerading as a beat is spectrally indistinguishable
+ * from a real one, and the intervals it produces agree with each other — which defeats the
+ * local-median rule — and can agree with the counted rate too. Only knowing the cadence from
+ * the accelerometer identifies them.
+ *
+ * The guard that matters: when at least [MotionConfig.CADENCE_AMBIGUOUS_FRACTION] of a window's
+ * intervals match the cadence, **nothing is rejected**. At a brisk walk the heart genuinely
+ * beats near the step rate, and a filter that deleted the majority of the rhythm because it
+ * resembled walking would be manufacturing bradycardia. A minority of matches is contamination;
+ * a majority is ambiguity, and ambiguity is reported, not resolved by deletion.
+ *
+ * HRV is never touched by this filter. At cadence-relevant motion levels the HRV weight is
+ * already zero, and beat timing cannot be repaired by removing beats.
+ */
+object CadenceFilter {
+
+    class Result(
+        val series: RrSeries,
+        val rejected: Int,
+        /** True when the rhythm itself may be at the cadence, so nothing could be rejected. */
+        val ambiguous: Boolean
+    )
+
+    fun apply(
+        series: RrSeries,
+        cadenceHz: Double,
+        tolerance: Double = MotionConfig.CADENCE_TOLERANCE
+    ): Result {
+        val flat = series.intervals
+        if (flat.isEmpty() || cadenceHz <= 0.0) return Result(series, 0, false)
+
+        // The step period, and the stride period at half the frequency: wrist artefact turns up
+        // at both, depending on which arm carries the watch relative to the gait.
+        val periodsMs = listOf(1000.0 / cadenceHz, 2000.0 / cadenceHz)
+        val locked = flat.map { rr ->
+            periodsMs.any { p -> abs(rr - p) <= tolerance * p }
+        }
+        val lockedCount = locked.count { it }
+        if (lockedCount == 0) return Result(series, 0, false)
+        if (lockedCount.toDouble() / flat.size >= MotionConfig.CADENCE_AMBIGUOUS_FRACTION) {
+            return Result(series, 0, true)
+        }
+
+        // Re-segment: a removal splits a run exactly as the Malik filter's removals do, so no
+        // successive difference can later be taken across the hole.
+        val segments = mutableListOf<List<Int>>()
+        var run = mutableListOf<Int>()
+        var index = 0
+        for (segment in series.segments) {
+            for (rr in segment) {
+                if (!locked[index]) {
+                    run.add(rr)
+                } else if (run.isNotEmpty()) {
+                    segments.add(run)
+                    run = mutableListOf()
+                }
+                index++
+            }
+            // An original gap always ends a run, whether or not anything was rejected here.
+            if (run.isNotEmpty()) {
+                segments.add(run)
+                run = mutableListOf()
+            }
+        }
+
+        return Result(RrSeries(segments), lockedCount, false)
+    }
+}
+
+/**
  * An interval series that remembers where beats were removed.
  *
  * The distinction matters only for the successive-difference measures. Once an interval is

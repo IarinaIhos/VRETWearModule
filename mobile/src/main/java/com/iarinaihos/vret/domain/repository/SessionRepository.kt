@@ -41,7 +41,13 @@ interface SessionRepository {
      */
     val lastSessionSummary: StateFlow<SessionSummary?>
 
-    suspend fun beginCalibration()
+    /**
+     * @param moving false runs Phase A, the seated resting capture. True runs Phase B: the
+     *   patient stands or walks slowly under the specialist's guidance, still calm, and the
+     *   capture yields the activity-matched baseline plus this patient's own motion levels.
+     *   Phase B requires Phase A to exist and never disturbs it on failure.
+     */
+    suspend fun beginCalibration(moving: Boolean = false)
     suspend fun startSession()
     suspend fun pauseSession()
     suspend fun resumeSession()

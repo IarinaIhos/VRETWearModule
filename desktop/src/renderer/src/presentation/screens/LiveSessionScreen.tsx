@@ -518,10 +518,25 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
               <MetricTile label="pNN50" value={formatNumber(baseline.baselinePnn50, 2)} />
               <MetricTile label="Resting HR" value={String(baseline.baselineHr)} unit="bpm" />
             </div>
-            <p className="tiny muted" style={{ marginTop: 12 }}>
-              These are what every alert in the session will be measured against. If they look
-              unlike this patient&rsquo;s usual resting state, recalibrate before starting.
-            </p>
+            {session?.movingBaseline != null ? (
+              <p className="tiny muted" style={{ marginTop: 12 }}>
+                Movement baseline recorded: RMSSD{' '}
+                {formatNumber(session.movingBaseline.baselineRmssd)} ms ·{' '}
+                {session.movingBaseline.baselineHr} bpm while walking calmly
+                {session.movingArtefactPercent != null &&
+                  ` — posture and movement alone shift RMSSD by ${formatNumber(
+                    session.movingArtefactPercent
+                  )}%`}
+                . Readings taken while moving are judged against this, not the seated figures.
+              </p>
+            ) : (
+              <p className="tiny muted" style={{ marginTop: 12 }}>
+                These are what every alert in the session will be measured against. If they look
+                unlike this patient&rsquo;s usual resting state, recalibrate before starting. For
+                sessions where the patient will stand or walk, add the movement calibration so
+                upright readings are not judged against a seated baseline.
+              </p>
+            )}
           </section>
         )}
 
