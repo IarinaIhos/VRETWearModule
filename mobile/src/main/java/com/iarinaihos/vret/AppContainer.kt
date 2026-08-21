@@ -20,18 +20,9 @@ import kotlinx.coroutines.SupervisorJob
 
 object AppContainer {
 
-    /**
-     * Where streamed channels are read, for the life of the process.
-     *
-     * A channel reader runs until the watch closes the channel — minutes, a whole session. The
-     * `WearableListenerService` that receives `onChannelOpened` is destroyed within moments of
-     * that callback returning, so a scope owned by the service takes the reader down with it
-     * partway through, and the watch is left writing into a stream nobody is draining.
-     *
-     * That failure is timing-dependent, which is what makes it so misleading: the same build
-     * reads a full session one run and stalls the channel open the next. Reading on a
-     * process-lifetime scope removes the race rather than making it rarer.
-     */
+    /** Channel readers run until the watch closes the channel, while the WearableListenerService
+     * that receives onChannelOpened is destroyed moments after the callback returns.
+     * Readers therefore run on this process-lifetime scope*/
     val channelScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var authRepository: AuthRepository? = null
@@ -46,30 +37,33 @@ object AppContainer {
     private var presencePublisher: PresencePublisher? = null
     private var sessionSync: SessionSyncCoordinator? = null
 
-    fun getAuthRepository(): AuthRepository =
+    fun getAuthRepository(): AuthRepository = synchronized(this) {
         authRepository ?: AuthRepository().also { authRepository = it }
+    }
 
-    fun getPatientRepository(): PatientRepository =
+    fun getPatientRepository(): PatientRepository = synchronized(this) {
         patientRepository ?: PatientRepository().also { patientRepository = it }
+    }
 
-    fun getSessionRecordRepository(): SessionRecordRepository =
+    fun getSessionRecordRepository(): SessionRecordRepository = synchronized(this) {
         sessionRecordRepository ?: SessionRecordRepository().also {
             sessionRecordRepository = it
         }
+    }
 
-    fun getLivePublisher(): LiveSessionPublisher =
+    fun getLivePublisher(): LiveSessionPublisher = synchronized(this) {
         livePublisher ?: LiveSessionPublisher().also { livePublisher = it }
+    }
 
-    fun getPresencePublisher(context: Context): PresencePublisher =
+    fun getPresencePublisher(context: Context): PresencePublisher = synchronized(this) {
         presencePublisher ?: PresencePublisher(context.applicationContext).also {
             presencePublisher = it
         }
+    }
 
-    /**
-     * The one component that knows both the pipeline and the database. Single instance: two
-     * would double every write and race each other on the sample chunk buffer.
-     */
-    fun getSessionSync(context: Context): SessionSyncCoordinator =
+    /** Two coordinators would double every write and race each other on the sample chunk buffer =>
+     * Single instance is used*/
+    fun getSessionSync(context: Context): SessionSyncCoordinator = synchronized(this) {
         sessionSync ?: SessionSyncCoordinator(
             sessionRepository = getSessionRepository(context),
             calibrationRepository = getCalibrationRepository(),
@@ -77,24 +71,28 @@ object AppContainer {
             live = getLivePublisher(),
             presence = getPresencePublisher(context)
         ).also { sessionSync = it }
+    }
 
     /** The real transport, used by the listener services regardless of simulation. */
-    fun getMessageDataSource(context: Context): MessageDataSourceImpl =
+    fun getMessageDataSource(context: Context): MessageDataSourceImpl = synchronized(this) {
         messageDataSource ?: MessageDataSourceImpl(context.applicationContext).also {
             messageDataSource = it
         }
+    }
 
-    fun getChannelDataSource(context: Context): MobileChannelDataSourceImpl =
+    fun getChannelDataSource(context: Context): MobileChannelDataSourceImpl = synchronized(this) {
         channelDataSource ?: MobileChannelDataSourceImpl(context.applicationContext).also {
             channelDataSource = it
         }
+    }
 
-    fun getCalibrationRepository(): CalibrationRepositoryImpl =
+    fun getCalibrationRepository(): CalibrationRepositoryImpl = synchronized(this) {
         calibrationRepository ?: CalibrationRepositoryImpl().also {
             calibrationRepository = it
         }
+    }
 
-    fun getSessionRepository(context: Context): SessionRepositoryImpl =
+    fun getSessionRepository(context: Context): SessionRepositoryImpl = synchronized(this) {
         sessionRepository ?: SessionRepositoryImpl(
             messageDataSource = createMessageSource(context),
             channelDataSource = getChannelDataSource(context),
@@ -102,6 +100,7 @@ object AppContainer {
         ).also {
             sessionRepository = it
         }
+    }
 
     private fun createMessageSource(context: Context): MessageDataSource =
         if (BuildConfig.USE_SIMULATED_WATCH) {

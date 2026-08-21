@@ -15,30 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 
-/**
- * One repository per process. The activity and the command listener service both need the
- * same instance: previously each built its own, so the watch UI observed a state machine
- * that nothing was driving and never left "WAITING".
- */
 object WearAppContainer {
-
-    /**
-     * Where commands from the phone are carried out.
-     *
-     * It belongs to the process, not to the component that received the message.
-     * `WearableListenerService` is destroyed within moments of `onMessageReceived` returning —
-     * it is built for handlers that finish immediately — so a coroutine launched on a
-     * service-owned scope is cancelled while it is still working. Starting a session is not an
-     * immediate handler: it discovers the phone node, connects to the health service and opens
-     * a channel, each an awaited round trip.
-     *
-     * The cancellation that caused was invisible. `CancellationException` is rethrown rather
-     * than treated as a failure — correctly, since a cancelled coroutine has not failed — so
-     * nothing was logged, no error state was published, and the watch went on displaying
-     * whatever it showed before while the phone recorded two minutes of nothing.
-     *
-     * Never cancelled: a session outlives every component that can ask for one.
-     */
     val commandScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -47,14 +24,6 @@ object WearAppContainer {
     @Volatile
     private var sensorDataSource: SensorDataSource? = null
 
-    /**
-     * The sensor layer on its own, for diagnostics that must not drag a whole session with them.
-     *
-     * Measuring the gravity reference needs the accelerometer and nothing else — no calibration
-     * profile, no phone, no PPG. Routing that through `startSession` would make a one-constant
-     * measurement depend on every part of the system being healthy first, which is exactly
-     * backwards when the constant is what the rest depends on.
-     */
     fun getSensorDataSource(context: Context): SensorDataSource {
         val existing = sensorDataSource
         if (existing != null) return existing
@@ -76,8 +45,7 @@ object WearAppContainer {
     }
 
     private fun build(appContext: Context): SessionRepository = SessionRepositoryImpl(
-        // Shared with the diagnostic accessor: two instances would mean two sets of trackers
-        // competing for the same hardware.
+        // Shared with the diagnostic accessor: two instances would compete for the hardware
         sensorDataSource = getSensorDataSource(appContext),
         channelDataSource = createChannelDataSource(appContext),
         serviceController = WearForegroundServiceController(appContext)
@@ -91,10 +59,8 @@ object WearAppContainer {
             SamsungSensorDataSource(appContext)
         }
 
-    /**
-     * Independent of the sensor choice: a paired emulator wants synthetic sensors but the
-     * real Data Layer, so the phone side is genuinely exercised.
-     */
+    /** Chosen independently of the sensor source, so a paired emulator can use synthetic sensors
+     *     with the real Data Layer*/
     private fun createChannelDataSource(appContext: Context): ChannelDataSource =
         if (BuildConfig.USE_LOOPBACK_CHANNEL) {
             Log.w(TAG, "Loopback channel - nothing is sent to the phone")

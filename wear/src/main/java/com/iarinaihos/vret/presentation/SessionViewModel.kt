@@ -11,7 +11,7 @@ class SessionViewModel(
     repository: SessionRepository
 ) : ViewModel() {
 
-    /** Already a StateFlow owned by the repository, so it survives the activity going away. */
+    // Owned by the repository, so the state survives the activity going away
     val sessionState: StateFlow<SessionState> = repository.sessionState
 
     private val _sensorsGranted = MutableStateFlow(false)

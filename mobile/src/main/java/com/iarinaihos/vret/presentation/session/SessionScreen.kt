@@ -63,7 +63,6 @@ fun SessionScreen(viewModel: SessionViewModel) {
     val watchHr by viewModel.watchHeartRate.collectAsStateWithLifecycle()
     val sensorError by viewModel.sensorError.collectAsStateWithLifecycle()
     val alerts by viewModel.alerts.collectAsStateWithLifecycle()
-    val calibrationWaveform by viewModel.calibrationWaveform.collectAsStateWithLifecycle()
     val calibrationRr by viewModel.calibrationRrIntervals.collectAsStateWithLifecycle()
     val summary by viewModel.lastSessionSummary.collectAsStateWithLifecycle()
     val calibrationSeconds by viewModel.calibrationSecondsRemaining.collectAsStateWithLifecycle()
@@ -97,7 +96,6 @@ fun SessionScreen(viewModel: SessionViewModel) {
                 ppg = ppg,
                 watchHr = watchHr,
                 alerts = alerts,
-                calibrationWaveform = calibrationWaveform,
                 calibrationRr = calibrationRr,
                 summary = summary,
                 viewModel = viewModel
@@ -189,7 +187,6 @@ private fun DetailStage(
     ppg: List<Int>,
     watchHr: Int?,
     alerts: List<Alert>,
-    calibrationWaveform: List<Float>,
     calibrationRr: List<Int>,
     summary: SessionSummary?,
     viewModel: SessionViewModel
@@ -213,7 +210,7 @@ private fun DetailStage(
 
         Controls(phase = phase, hasBaseline = profile != null, viewModel = viewModel)
 
-        profile?.let { BaselineCard(it, calibrationWaveform, calibrationRr) }
+        profile?.let { BaselineCard(it, calibrationRr) }
 
         if (phase.isRunning) {
             LiveSignals(sample = sample, ppg = ppg, watchHr = watchHr)
@@ -491,7 +488,6 @@ private fun SectionCard(title: String, content: @Composable () -> Unit) {
 @Composable
 private fun BaselineCard(
     profile: CalibrationProfile,
-    waveform: List<Float>,
     rrIntervals: List<Int>
 ) {
     SectionCard("Baseline") {
@@ -505,10 +501,6 @@ private fun BaselineCard(
         Metric("Mean RR", "%.1f ms".format(profile.baselineMeanRR))
         Metric("SDNN", "%.1f ms".format(profile.baselineSdnn))
         Metric("pNN50", "%.1f %%".format(profile.baselinePnn50))
-
-        PlotLabel("Waveform")
-        // A short excerpt: 30s at full rate is far more points than a phone width can show.
-        Waveform(samples = waveform.take(WAVEFORM_EXCERPT), emptyLabel = "No waveform captured")
 
         PlotLabel("RR intervals")
         SeriesPlot(values = rrIntervals)
@@ -724,5 +716,3 @@ private fun Metric(label: String, value: String, highlight: Boolean = false) {
 
 /** Rounded on the outer edge only, so the stripe follows the card's own corner. */
 private val StripeShape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
-
-private const val WAVEFORM_EXCERPT = 2_500

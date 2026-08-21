@@ -24,7 +24,6 @@ import androidx.wear.compose.material.TimeText
 import com.iarinaihos.vret.domain.model.SessionState
 import com.iarinaihos.vret.presentation.theme.ActiveField
 import com.iarinaihos.vret.presentation.theme.AlertRed
-import com.iarinaihos.vret.presentation.theme.LightBlue
 import com.iarinaihos.vret.presentation.theme.LightBlueSoft
 import com.iarinaihos.vret.presentation.theme.NavyDeep
 import com.iarinaihos.vret.presentation.theme.Orange
@@ -34,7 +33,7 @@ fun SessionScreen(viewModel: SessionViewModel) {
     val state by viewModel.sessionState.collectAsStateWithLifecycle()
     val sensorsGranted by viewModel.sensorsGranted.collectAsStateWithLifecycle()
 
-    // Monitoring inverts the palette so a session in progress is obvious without reading a word.
+    // Monitoring inverts the palette so a session in progress is obvious
     val monitoring = state is SessionState.Active
     val background = if (monitoring) ActiveField else NavyDeep
     val headlineColor = when {
@@ -101,7 +100,7 @@ fun SessionScreen(viewModel: SessionViewModel) {
     }
 }
 
-/** A colour-coded marker above the headline, readable before the text itself resolves. */
+/** A colour-coded marker above the headline, readable before the text itself resolves */
 @Composable
 private fun StatusDot(color: Color) {
     Box(
@@ -114,8 +113,6 @@ private fun StatusDot(color: Color) {
 
 private fun SessionState.dotColor(monitoring: Boolean): Color = when (this) {
     is SessionState.Active -> if (monitoring) Color.White else Orange
-    is SessionState.Calibrating -> Orange
-    is SessionState.Ready -> LightBlue
     is SessionState.Paused -> Orange
     is SessionState.Error -> AlertRed
     is SessionState.Idle, is SessionState.Stopped -> LightBlueSoft
@@ -123,8 +120,6 @@ private fun SessionState.dotColor(monitoring: Boolean): Color = when (this) {
 
 private fun SessionState.headline(): String = when (this) {
     is SessionState.Idle -> "WAITING"
-    is SessionState.Calibrating -> "CALIBRATING ${secondsRemaining}s"
-    is SessionState.Ready -> "READY"
     is SessionState.Active -> "ACTIVE"
     is SessionState.Paused -> "PAUSED"
     is SessionState.Stopped -> "SESSION ENDED"
@@ -133,8 +128,6 @@ private fun SessionState.headline(): String = when (this) {
 
 private fun SessionState.detail(): String? = when (this) {
     is SessionState.Idle -> "Waiting for the therapist"
-    is SessionState.Calibrating -> "Sit still, rest your arms"
-    is SessionState.Ready -> "Baseline captured"
     is SessionState.Active -> "Monitoring"
     is SessionState.Paused -> "Paused by the therapist"
     is SessionState.Stopped -> null

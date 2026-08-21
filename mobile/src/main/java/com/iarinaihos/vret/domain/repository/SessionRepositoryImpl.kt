@@ -29,7 +29,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -85,47 +84,35 @@ class SessionRepositoryImpl(
 
     private val transitionLock = Mutex()
 
-    // The PPG window is filled by the packet collector and read by the analysis loop, which
-    // are separate coroutines; PpgWindow itself is not thread safe.
+    /** The PPG window is filled by the packet collector and read by the analysis loop, which
+     * are separate coroutines; PpgWindow itself is not thread safe*/
     private val windowLock = Mutex()
     private val bufferLock = Mutex()
 
     private var watchNodeId: String? = null
 
-    private val ecgBuffer = mutableListOf<Float>()
-    private val leadOffValues = mutableListOf<Int>()
     private val ppgWindow = PpgWindow()
 
-    /**
-     * Motion config for this session.
-     *
-     * A field rather than a constant so calibration can replace it with per-patient thresholds
-     * without anything downstream changing — see the motion-aware calibration work.
-     */
+    /** A field rather than a constant, so calibration can replace it with per-patient bands*/
     private var motionConfig = MotionConfig()
 
-    /** Rebuilt whenever [motionConfig] changes hands, so it scores with the current floor. */
+    /** Rebuilt whenever motionConfig changes, so it scores with the current floor*/
     private var motionWindow = MotionWindow(motionConfig)
 
     private var evaluator: AlertEvaluator? = null
     private var anxietyEstimator: AnxietyEstimator? = null
     private var summaryBuilder: SessionSummaryBuilder? = null
 
-    /** Logged once per session, so PPG/motion alignment can be checked from a device run. */
+    /** Logged once per session, so PPG/motion alignment can be checked from a device run*/
     private var alignmentLogged = false
 
-    /**
-     * End of the last window actually analysed.
-     *
-     * The analysis loop runs on a fixed cadence, but the PPG window only advances when a packet
-     * arrives. Without this the same window is re-analysed two to four times over, and each pass
-     * emits and stores another identical sample — which is not merely wasteful: it inflates
-     * `sampleCount`, and therefore `dataCoverage` and the time-in-level totals, in the session
-     * report. Those are clinical figures.
-     */
+    /** End of the last window analysed. The analysis loop runs on a fixed cadence but the
+     * window only advances when a packet arrives; without this guard the same window would be
+     * analysed several times and each pass would store another identical sample, inflating
+     * sampleCount and dataCoverage in the report*/
     private var lastAnalysedEndMs = 0L
 
-    /** Counters behind the artefact-filter diagnostic, reported once at stop. */
+    /** Counters behind the artefact-filter diagnostic, reported once at stop*/
     private var stillWindows = 0
     private var gatedBeforeMalik = 0
     private var gatedAfterMalik = 0
@@ -134,7 +121,7 @@ class SessionRepositoryImpl(
     private val sessionJobs = mutableListOf<Job>()
 
     init {
-        // Always listening: watch state and sensor faults matter whatever phase we are in.
+        //  watch state and sensor faults matter whatever phase we are in
         scope.launch {
             messageDataSource.getStateStream().collect { raw ->
                 WatchJson.watchState(raw)?.let { _watchState.value = it.state }
@@ -151,29 +138,25 @@ class SessionRepositoryImpl(
         scope.launch {
             messageDataSource.getHrStream().collect { raw ->
                 val packet = WatchJson.hr(raw) ?: return@collect
-                // The watch's own heart rate uses the same optical sensor as PPG but a
-                // different code path, so it distinguishes "sensor sees nothing" from
-                // "we are reading the PPG values wrongly".
+                /** independent cross-check: same sensor, different code path, to separate
+                 * sensor failure from parsing failure */
                 Log.i(
                     TAG,
                     "Watch HR: ${packet.hr} bpm, status=${packet.hrStatus}, " +
                         "ibi=${packet.ibiList}"
                 )
-                // Surfaced even when invalid so a dropout reads as a gap, not a frozen value.
+                // Surfaced even when invalid so a dropout reads as a gap not a frozen value.
                 _watchHeartRate.value = if (packet.isValid) packet.hr else null
             }
         }
     }
-
-    // ---------------- calibration ----------------
-
+    
     override suspend fun beginCalibration(moving: Boolean) {
         transitionLock.withLock {
             if (_sessionPhase.value == SessionPhase.CALIBRATING) return
 
-            // Phase B extends a resting baseline; without one there is nothing to extend and
-            // no artefact figure to define. Not a failure of the phone - just premature - so
-            // it reports over the sensor-error banner rather than wrecking the session phase.
+            // Phase B extends a resting baseline, so without one it cannot run; reported on
+            // the banner instead of setting ERROR, since nothing is actually broken
             if (moving && !calibrationRepository.hasValidProfile()) {
                 _sensorError.value =
                     "Run the resting calibration first - the movement phase extends it."
@@ -187,9 +170,7 @@ class SessionRepositoryImpl(
 
             calibrationJob?.cancel()
             stopSessionJobs()
-            bufferLock.withLock { ecgBuffer.clear() }
-            // Otherwise the previous run's summary is replayed the instant the new collector
-            // subscribes, ending this calibration before any ECG has arrived.
+            // Drops the replayed watch state, so this run starts from what the watch says now.
             messageDataSource.resetReplayedState()
             // Phase A starts a fresh calibration; Phase B must not wipe the resting baseline
             // it is about to be measured against.
@@ -201,17 +182,8 @@ class SessionRepositoryImpl(
         }
     }
 
-    /**
-     * Captures a resting PPG window and derives the baseline from it.
-     *
-     * ECG would be the better source, but the Galaxy Watch electrode never closes its circuit
-     * without Samsung Health Monitor configured, so ECG yields a flat trace. PPG needs no
-     * finger contact and is available, at the cost of a lower sampling rate - hence a capture
-     * several times longer than the 30 seconds an ECG baseline needed.
-     *
-     * Reuses the session's own PPG stream rather than a dedicated watch command, so the watch
-     * needs no change.
-     */
+    /** Captures a PPG window and derives the baseline from it. Reuses the session's own PPG
+     * stream rather than a dedicated watch command, so the watch needs no calibration mode*/
     private suspend fun runPpgCalibration(nodeId: String, moving: Boolean) {
         val green = mutableListOf<Int>()
         val status = mutableListOf<Int>()
@@ -235,9 +207,8 @@ class SessionRepositoryImpl(
             }
         }
 
-        // Motion is captured during both calibration phases: Phase A measures this patient's
-        // still-wrist floor, Phase B their calm walking level. The watch already streams the
-        // accelerometer during any capture; until now calibration simply discarded it.
+        // motion is captured in both phases: Phase A measures the still-wrist floor,
+        // Phase B the calm walking level
         val accelCollector = scope.launch {
             channelDataSource.getAccelStream().collect { raw ->
                 val packet = WatchJson.accel(raw) ?: return@collect
@@ -270,8 +241,8 @@ class SessionRepositoryImpl(
             val samples = bufferLock.withLock { green.toList() }
             val statuses = bufferLock.withLock { status.toList() }
             val motion = bufferLock.withLock { motionG.toList() }
-            // Derived from real arrival times rather than assumed, so a throttled or delayed
-            // stream does not silently distort every interval.
+            // effective rate from real arrival times, not the nominal 25 Hz; a delayed or
+            // throttled stream would otherwise distort every interval
             val spanMs = (lastMs - firstMs).coerceAtLeast(1L)
             val effectiveHz = ((samples.size - 1) * 1000.0 / spanMs).roundToInt()
                 .coerceIn(MIN_PPG_HZ, MAX_PPG_HZ)
@@ -291,9 +262,8 @@ class SessionRepositoryImpl(
                 val ok = calibrationRepository.computeMovingFromPpg(
                     samples, statuses, effectiveHz, motionLevel
                 )
-                // Success or failure, Phase A stands and the console returns to `calibrated`.
-                // ERROR here would read as "calibration abandoned" and hide a perfectly valid
-                // resting baseline behind a failed optional extension.
+                // success or failure, Phase A stands; ERROR here would hide a valid resting
+                // baseline behind a failed optional extension
                 _sessionPhase.value = SessionPhase.READY
                 if (ok) {
                     deriveMotionConfig()
@@ -325,12 +295,8 @@ class SessionRepositoryImpl(
         }
     }
 
-    /**
-     * Replaces the generic motion bands with ones derived from this patient's own calibration.
-     *
-     * Done here rather than at session start so the very first session after calibrating
-     * already runs on the patient's numbers, and logged so the substitution is visible.
-     */
+    /** Replaces the generic motion bands with ones derived from this patient's calibration.
+     * Done here so the first session after calibrating already runs on the patient's numbers*/
     private fun deriveMotionConfig() {
         val cal = calibrationRepository.motionCalibration.value ?: return
         motionConfig = MotionConfig.fromCalibration(cal, motionConfig)
@@ -353,85 +319,10 @@ class SessionRepositoryImpl(
         return sorted[index]
     }
 
-    /**
-     * Accumulates the streamed ECG waveform, then runs R-peak detection once the watch reports
-     * the capture is finished. Detection happens here rather than on the watch because the
-     * phone has the CPU budget for it.
-     */
-    private suspend fun runCalibration() {
-        leadOffValues.clear()
-        val collector = scope.launch {
-            channelDataSource.getEcgStream().collect { raw ->
-                WatchJson.ecg(raw)?.let { packet ->
-                    // Recorded so the LEAD_OFF encoding can be verified rather than assumed.
-                    // Our reading of "0 means the finger completes the circuit" came from the
-                    // field name alone and has never been confirmed against hardware.
-                    leadOffValues.add(packet.leadOff)
-                    bufferLock.withLock { ecgBuffer.addAll(packet.ecgMv) }
-                }
-            }
-        }
-
-        try {
-            // The summary arrives exactly once, when the watch finishes its 30 second capture.
-            val raw = messageDataSource.getCalibrationStream().first()
-            // Stop accumulating before the buffer is read, so the waveform is not being
-            // appended to while detection runs over it.
-            collector.cancelAndJoin()
-            finishCalibration(WatchJson.calibrationSummary(raw))
-        } catch (e: CancellationException) {
-            collector.cancel()
-            throw e
-        } catch (e: Exception) {
-            collector.cancelAndJoin()
-            fail("Calibration failed: ${e.message}")
-        }
-    }
-
-    private suspend fun finishCalibration(
-        summary: com.iarinaihos.vret.data.dto.CalibrationSummaryDto?
-    ) {
-        if (summary == null) {
-            fail("Calibration produced no summary.")
-            return
-        }
-        if (!summary.complete) {
-            fail("The watch could not capture a usable ECG. Check finger contact on the crown.")
-            return
-        }
-
-        val waveform = bufferLock.withLock { ecgBuffer.toList() }
-        // contactLossCount is the watch's own LEAD_OFF tally. A high value means the electrode
-        // circuit was open, which produces a saturated or flat trace containing no ECG at all -
-        // a very different problem from detection failing on a real signal.
-        Log.i(
-            TAG,
-            "Calibration finished: ${waveform.size} ECG samples at ${summary.samplingHz} Hz, " +
-                "contactLossCount=${summary.contactLossCount}"
-        )
-        // If only one distinct value ever appears, the flag is not tracking contact at all and
-        // our interpretation of it is wrong. If it varies, it is real and the circuit is
-        // genuinely opening and closing.
-        Log.i(
-            TAG,
-            "LEAD_OFF values seen: ${leadOffValues.distinct().sorted()} " +
-                "(${leadOffValues.size} packets, " +
-                "${leadOffValues.count { it == 0 }} reported as contact)"
-        )
-
-        val ok = calibrationRepository.computeFromEcg(waveform, summary.samplingHz)
-        _sessionPhase.value = if (ok) SessionPhase.READY else SessionPhase.ERROR
-        if (!ok) {
-            Log.w(TAG, "Baseline rejected: too few usable beats")
-        }
-    }
-
-    // ---------------- session ----------------
-
     override suspend fun startSession() {
         transitionLock.withLock {
             val profile = calibrationRepository.calibrationProfile.value ?: run {
-                fail("Calibrate first: alert thresholds are derived from the ECG baseline.")
+                fail("Calibrate first: alert thresholds are derived from the baseline.")
                 return
             }
             val nodeId = resolveWatch() ?: run {
@@ -442,8 +333,7 @@ class SessionRepositoryImpl(
             calibrationJob?.cancel()
             calibrationJob = null
             ppgWindow.clear()
-            // Rebuilt rather than cleared, so the session scores against the per-patient floor
-            // calibration just derived instead of the defaults the old instance was born with.
+            // rebuilt rather than cleared, so the session scores against the per-patient bands
             motionWindow = MotionWindow(motionConfig)
             alignmentLogged = false
             lastAnalysedEndMs = 0L
@@ -451,11 +341,8 @@ class SessionRepositoryImpl(
             gatedBeforeMalik = 0
             gatedAfterMalik = 0
             _latestSample.value = null
-            // Thresholds come from this patient's own baseline, so the evaluator is rebuilt
-            // per session rather than reused across patients.
+            // thresholds come from this patient's baseline, so both are rebuilt per session
             evaluator = AlertEvaluator(profile, config = motionConfig)
-            // Carries the smoothed estimate across windows, so it is per-session too. Handed
-            // the motion calibration so its baselines can follow the patient's activity.
             anxietyEstimator = AnxietyEstimator(
                 profile,
                 motionConfig,
@@ -537,9 +424,8 @@ class SessionRepositoryImpl(
             }
         }
 
-        // Motion arrives on its own channel and is buffered independently. It is never joined to
-        // a PPG packet on arrival - the two streams batch at different rates - only by timestamp
-        // when a window is scored.
+        /** motion is buffered independently; the two streams batch at different rates => matched
+         * by timestamp when a window is scored, not on arrival*/
         sessionJobs += scope.launch {
             channelDataSource.getAccelStream().collect { raw ->
                 val packet = WatchJson.accel(raw) ?: return@collect
@@ -560,8 +446,7 @@ class SessionRepositoryImpl(
             }
         }
 
-        // HRV is defined over a window of beats, so it is recomputed on a cadence rather than
-        // per packet.
+        // HRV is computed over a window of beats, so it is recomputed once per second not per packet
         sessionJobs += scope.launch {
             while (true) {
                 delay(ANALYSIS_INTERVAL_MS)
@@ -571,15 +456,13 @@ class SessionRepositoryImpl(
     }
 
     private suspend fun analyseWindow() {
-        // Both read under one lock so the motion score describes the same instant the PPG
-        // snapshot does. Taking them separately would let a packet land in between and score a
-        // window against motion it did not contain.
+        // read together under the lock so both cover the same time span
         val (snapshot, motion) = windowLock.withLock {
             val ppg = ppgWindow.snapshot()
             ppg to motionWindow.scoreOver(ppg.startMs, ppg.endMs)
         }
         if (!snapshot.isAnalysable) return
-        // Nothing new has arrived since the last pass, so there is nothing new to say.
+        // skip when no new packet arrived since the last pass
         if (snapshot.endMs <= lastAnalysedEndMs) return
         val profile = calibrationRepository.calibrationProfile.value ?: return
         lastAnalysedEndMs = snapshot.endMs
@@ -593,18 +476,11 @@ class SessionRepositoryImpl(
         )
 
         val intervals = detection.rrIntervalsMs
-        // Gap-aware: successive differences are taken only between intervals that were adjacent
-        // in the recording and both survived the artefact filter.
+        // no successive difference is taken across a removed interval
         val rmssd = HrvMetrics.rmssd(detection.series)
 
-        /*
-         * Heart rate through movement: cadence-informed peak rejection, HR path only.
-         *
-         * A minority of intervals matching the step period are steps read as beats, and pulling
-         * them out recovers the rate. HRV is left alone — its weight is already zero at these
-         * motion levels, and timing cannot be repaired by deletion. Only applied while moving:
-         * a still window has no cadence, and a spurious match against one would delete beats.
-         */
+        // while moving, drop intervals that match the step period (steps read as beats);
+        // applied to the HR series only, HRV is left untouched
         val cadence = motion?.cadenceHz
         var hrSeries = detection.series
         var cadenceRejected = 0
@@ -612,8 +488,7 @@ class SessionRepositoryImpl(
         if (cadence != null && motion.motionLevel >= motionConfig.motionLowHr) {
             val filtered = CadenceFilter.apply(detection.series, cadence)
             cadenceAmbiguous = filtered.ambiguous
-            // Falls back to the unfiltered series when too little survives: a rate from two
-            // intervals is worse than a slightly contaminated one from twenty.
+            // falls back to the unfiltered series when too few intervals survive
             if (!filtered.ambiguous && filtered.rejected > 0 &&
                 filtered.series.size >= PpgBeatDetector.MIN_INTERVALS_FOR_HRV
             ) {
@@ -638,8 +513,7 @@ class SessionRepositoryImpl(
             )
         }
 
-        // The same measure that guards the calibration baseline, applied per window: does the
-        // number of peaks found agree with the rhythm the surviving intervals describe?
+        // checks that the number of detected peaks matches the rate the intervals imply
         val consistency = HrvMetrics.detectionConsistency(
             beatCount = detection.peakIndices.size,
             durationMs = snapshot.endMs - snapshot.startMs,
@@ -648,8 +522,8 @@ class SessionRepositoryImpl(
 
         val sdnn = HrvMetrics.sdnn(intervals)
         val weights = MotionConfidence.weightsFor(motion, consistency, rmssd, sdnn, motionConfig)
-        // Motion level travels into the estimator so its baselines can follow the patient's
-        // activity between the calibrated still and moving anchors.
+        // motion level lets the estimator interpolate its baselines between the calibrated
+        // still and moving anchors
         val estimate = anxietyEstimator?.update(rmssd, hr, weights, motion?.motionLevel)
 
         recordMalikEffect(detection, motion, consistency, weights)
@@ -662,8 +536,6 @@ class SessionRepositoryImpl(
             pnn50 = HrvMetrics.pnn50(detection.series),
             sdnn = sdnn,
             meanRr = HrvMetrics.meanRr(intervals),
-            // The fused, smoothed estimate - so the chart, the alerts and the report all read
-            // the same number. The unfused terms travel alongside it.
             anxietyIndex = estimate?.smoothed?.toFloat()
                 ?: HrvMetrics.anxietyIndex(rmssd, profile.baselineRmssd),
             anxietyFromHrv = estimate?.fromHrv?.toFloat()
@@ -677,8 +549,8 @@ class SessionRepositoryImpl(
             beatCount = intervals.size
         )
 
-        // Gated on the HRV weight, not on `confidence` - the latter is the maximum of the two
-        // and stays high on heart rate alone, which is exactly what cannot attribute a rise.
+        // alerts require a trusted HRV weight; heart rate alone cannot tell exertion
+        // from anxiety
         val alerts = evaluator?.evaluate(sample, weights.hrv).orEmpty()
         val withLevel = sample.copy(
             alertLevel = evaluator?.overallLevel() ?: AlertLevel.NONE
@@ -693,17 +565,8 @@ class SessionRepositoryImpl(
         }
     }
 
-    /**
-     * One line per window, carrying the four quantities the motion-staircase test needs.
-     *
-     * Motion, detection consistency, surviving interval count and RMSSD have to be read from the
-     * same window to be worth anything: the point of the exercise is to plot consistency against
-     * motion and find the level at which beat detection breaks, and quantities gathered from
-     * different windows cannot answer that. They are logged together for that reason rather than
-     * left to be correlated by timestamp across separate lines.
-     *
-     * One line a second is affordable and stops the moment the session does.
-     */
+    /** One line per window with motion, consistency, interval counts and RMSSD together, so
+     * detection quality can be plotted against motion from single log lines*/
     private fun logWindow(
         snapshot: PpgWindow.Snapshot,
         motion: MotionScore?,
@@ -713,16 +576,17 @@ class SessionRepositoryImpl(
         sdnn: Double,
         weights: MotionWeights
     ) {
-        // Before and after the artefact filter on the same line, so its effect on this window is
-        // readable without joining two logs.
+        // before and after the artefact filter on the same line
         val before = detection.intervalsBeforeMalik
         Log.i(
             TAG,
-            ("window t=${snapshot.endMs} motion=%s consistency=%.3f " +
+            ("window t=${snapshot.endMs} motion=%s cadence=%s consistency=%.3f " +
                 "iv_pre=%d rejected=%d iv=%d " +
                 "rmssd_pre=%.1f sdnn_pre=%.1f rmssd=%.1f sdnn=%.1f " +
                 "w_motion=%.2f w_consistency=%.2f w_ratio=%.2f w_hrv=%.2f w_hr=%.2f").format(
                 motion?.let { "%.4f".format(it.motionLevel) } ?: "n/a",
+                // distinguishes "no rhythm in the movement" from "rhythm found, nothing locked"
+                motion?.cadenceHz?.let { "%.2fHz".format(it) } ?: "none",
                 consistency,
                 before.size,
                 detection.rejectedByMalik,
@@ -740,15 +604,8 @@ class SessionRepositoryImpl(
         )
     }
 
-    /**
-     * Counts how many still windows the alert gate would have rejected with and without the
-     * artefact filter.
-     *
-     * Reported as a diagnostic rather than as a score to improve. A fraction that stays high
-     * after filtering does not mean the filter failed — it means either the detector is wrong
-     * in a way a local-median rule cannot reach, or `RATIO_HIGH` is set too tight. Both are
-     * findings, and neither is visible without the counterfactual.
-     */
+    /** Counts how many still windows the alert gate would have rejected with and without the
+     * artefact filter, so the filter's effect is measurable from a session log*/
     private fun recordMalikEffect(
         detection: PpgBeatDetector.Result,
         motion: MotionScore?,
@@ -788,15 +645,8 @@ class SessionRepositoryImpl(
         )
     }
 
-    /**
-     * The alignment acceptance check, reported once per session.
-     *
-     * Everything in the motion-weighting scheme rests on the two streams describing the same
-     * stretch of time, and nothing else in the system would notice if they did not - a
-     * misaligned score is a plausible-looking number attached to the wrong window. This prints
-     * the evidence needed to confirm it from a single device run: both spans, both counts, and
-     * the offsets at each end.
-     */
+    /** The alignment check, reported once per session: both spans and both sample counts, so
+     * the PPG/accel alignment can be confirmed from a single device run*/
     private fun logAlignmentOnce(snapshot: PpgWindow.Snapshot, motion: MotionScore?) {
         if (alignmentLogged) return
         alignmentLogged = true
@@ -818,8 +668,6 @@ class SessionRepositoryImpl(
         } else {
             0.0
         }
-        // Parenthesised before `.format`, otherwise it binds to the last literal alone and the
-        // placeholders in the earlier fragments are printed verbatim.
         Log.i(
             TAG,
             ("Motion alignment: ppg=${snapshot.green.size} samples over ${ppgSpan}ms " +
@@ -828,8 +676,7 @@ class SessionRepositoryImpl(
                 "covering the full PPG span.").format(ppgPeriodMs, accelHz)
         )
 
-        // Peak and active fraction only. The weights are on every `window` line, so repeating
-        // them here would be two accounts of the same window that could drift apart.
+        // peak and active fraction only; the weights are already on every window line
         Log.i(
             TAG,
             "Motion first window: level=%.4fg peak=%.4fg active=%.0f%%".format(
@@ -845,8 +692,6 @@ class SessionRepositoryImpl(
         sessionJobs.clear()
     }
 
-    // ---------------- shared ----------------
-
     private suspend fun resolveWatch(): String? {
         val nodeId = watchNodeId ?: messageDataSource.discoverWatchNodeId()
         watchNodeId = nodeId
@@ -861,29 +706,25 @@ class SessionRepositoryImpl(
 
     private companion object {
         const val TAG = "VRET"
-        const val CMD_CALIBRATE = "CALIBRATE"
         const val CMD_START = "START"
         const val CMD_PAUSE = "PAUSE"
         const val CMD_RESUME = "RESUME"
         const val CMD_STOP = "STOP"
 
-        /** How often the rolling window is re-analysed. */
+        /** How often the rolling window is re-analysed*/
         const val ANALYSIS_INTERVAL_MS = 1_000L
 
-        /**
-         * Two minutes. Longer than the 30 seconds an ECG baseline needed, because PPG samples
-         * at 25 Hz rather than 500 Hz and is noisier, so more beats are required for RMSSD to
-         * settle.
-         */
+        /** Two minutes: PPG samples at 25 Hz and is noisy, so many beats are needed for the
+         * windowed medians to settle*/
         const val CALIBRATION_SECONDS = 120
 
-        /** Below this the wrist counts as still for the artefact-filter diagnostic. */
+        /** Below this the wrist counts as still for the artefact-filter diagnostic*/
         const val STILL_MOTION_G = 0.02
 
         const val MIN_PPG_HZ = 10
         const val MAX_PPG_HZ = 100
 
-        /** Roughly ten seconds of green channel at 25 Hz, for the live waveform. */
+        /** Roughly ten seconds of green channel at 25 Hz, for the live waveform*/
         const val WAVEFORM_SAMPLES = 250
     }
 }

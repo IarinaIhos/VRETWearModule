@@ -23,6 +23,8 @@ import { LineChart, type Series } from '../components/LineChart'
 import { MetricTile } from '../components/MetricTile'
 import { NoteComposer } from '../components/NoteComposer'
 import { SessionActions, SessionFeedback } from '../components/SessionControls'
+import { VrControls } from '../components/VrControls'
+import { PatientView } from '../../video/PatientView'
 import { formatClock, formatNumber, formatPercent } from '../format'
 import { useAuthStore } from '../state/authStore'
 import { useClinicStore } from '../state/clinicStore'
@@ -47,11 +49,11 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
   const snapshot = useLiveStore((state) => state.snapshot)
   const session = useLiveStore((state) => state.session)
   const trend = useLiveStore((state) => state.trend)
-  const commands = useLiveStore((state) => state.commands)
+  const phoneCommands = useLiveStore((state) => state.phoneCommands)
   const alerts = useLiveStore((state) => state.alerts)
   const presence = useLiveStore((state) => state.presence)
   const commandError = useLiveStore((state) => state.commandError)
-  const send = useLiveStore((state) => state.send)
+  const sendPhone = useLiveStore((state) => state.sendPhone)
 
   const sessionNotes = useNotesStore((state) => state.sessionNotes)
   const watchSession = useNotesStore((state) => state.watchSession)
@@ -113,8 +115,8 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
       <SessionActions
         stage={stage}
         presence={presence}
-        commands={commands}
-        onSend={(type) => void send(type, therapist.id)}
+        commands={phoneCommands}
+        onSend={(type) => void sendPhone(type, therapist.id)}
       />
     )
 
@@ -195,14 +197,14 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
                         <button
                           type="button"
                           className="btn stop sm"
-                          onClick={() => therapist && void send('STOP', therapist.id)}
+                          onClick={() => therapist && void sendPhone('STOP', therapist.id)}
                         >
                           Stop
                         </button>
                         <button
                           type="button"
                           className="btn white sm"
-                          onClick={() => therapist && void send('PAUSE', therapist.id)}
+                          onClick={() => therapist && void sendPhone('PAUSE', therapist.id)}
                         >
                           Pause
                         </button>
@@ -214,27 +216,12 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
             </div>
 
             <div className="dash-panel compact">
-              <h3>VR stats</h3>
-              <div className="intensity-ctrl">
-                <button
-                  className="intensity-btn"
-                  onClick={() => therapist && send('DECREASE_INTENSITY', therapist.id)}
-                >
-                  -
-                </button>
-                <span>Intensity</span>
-                <button
-                  className="intensity-btn"
-                  onClick={() => therapist && send('INCREASE_INTENSITY', therapist.id)}
-                >
-                  +
-                </button>
-              </div>
+              <VrControls sessionId={sessionId} />
             </div>
 
-            <div className="dash-panel grow" style={{ display: 'flex', flexDirection: 'column' }}>
-              <div className="video-placeholder">Live video</div>
-            </div>
+            {/* A small window in the rail, by the therapist's own choice: the metrics are what
+                they monitor, and the video must never push a chart off screen. */}
+            <PatientView sessionId={sessionId} />
 
             {/* Notes stay reachable during the session. Written the moment they are typed and
                 stamped with the session clock, so a note lands beside the reading it
@@ -433,7 +420,7 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
 
         {/* Says why a control is unavailable. Without it, a disabled button is indistinguishable
             from a broken one. */}
-        <SessionFeedback presence={presence} commands={commands} error={commandError} />
+        <SessionFeedback presence={presence} commands={phoneCommands} error={commandError} />
 
         {/* Above the stage panel, because it explains why the button in the header may refuse. */}
         {setupError !== null && (

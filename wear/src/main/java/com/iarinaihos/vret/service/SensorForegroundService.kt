@@ -10,10 +10,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 
-/**
- * Keeps the continuous PPG and heart rate trackers running once the watch screen turns off.
- * Without it the session is throttled or killed part way through an exposure.
- */
+// Keeps the continuous trackers running once the watch screen turns off
 class SensorForegroundService : Service() {
 
     override fun onCreate() {
@@ -34,7 +31,7 @@ class SensorForegroundService : Service() {
                 startForeground(NOTIFICATION_ID, buildNotification())
             }
         } catch (e: Exception) {
-            // On API 34+ the health service type requires BODY_SENSORS to be granted first.
+            // The health service type requires a granted sensor permission first.
             Log.e(TAG, "Could not enter the foreground: ${e.message}")
             stopSelf()
             return START_NOT_STICKY

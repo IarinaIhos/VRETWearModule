@@ -1,5 +1,6 @@
 import type { Alert, BiometricSample, Waveform } from './biometrics'
 import type { SessionStatus } from './session'
+import type { VrLiveState } from './vr'
 
 /**
  * The current state of a running session, as carried on the live channel.
@@ -28,6 +29,15 @@ export interface LiveSnapshot {
    */
   readonly calibrationSecondsRemaining: number | null
   readonly updatedAtMs: number | null
+  /**
+   * The headset's self-report, published by Unity under the same node as everything else.
+   *
+   * Riding on this snapshot rather than its own subscription because the phone writes the
+   * live node with `updateChildren`, never a whole-node set — so the `vr` child survives the
+   * 1 Hz biometric traffic, and one listener guarantees the vitals and the scene a view
+   * renders together were published together. Null until a headset attaches.
+   */
+  readonly vr: VrLiveState | null
 }
 
 export const EMPTY_LIVE_SNAPSHOT: LiveSnapshot = {
@@ -38,7 +48,8 @@ export const EMPTY_LIVE_SNAPSHOT: LiveSnapshot = {
   lastAlert: null,
   sensorError: null,
   calibrationSecondsRemaining: null,
-  updatedAtMs: null
+  updatedAtMs: null,
+  vr: null
 }
 
 /**

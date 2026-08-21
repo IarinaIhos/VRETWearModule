@@ -1,6 +1,5 @@
 package com.iarinaihos.vret
 
-import com.iarinaihos.vret.data.sensor.EcgPacket
 import com.iarinaihos.vret.data.sensor.HrPacket
 import com.iarinaihos.vret.data.sensor.PpgPacket
 import com.iarinaihos.vret.data.sensor.SensorError
@@ -11,7 +10,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -19,14 +17,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Calibration runs on a wall clock, so these use virtual time - the whole 30 second capture
- * completes instantly.
- *
- * The repository is deliberately given a scope backed by the test scheduler rather than
- * `backgroundScope`: `advanceUntilIdle` does not run background work, so the repository's
- * own collectors would never subscribe.
- */
+// The repository gets a scope backed by the test scheduler rather than backgroundScope
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionStateMachineTest {
 
@@ -40,133 +31,15 @@ class SessionStateMachineTest {
         fun tearDown() = repositoryScope.cancel()
     }
 
-    private fun ecgPacket(sampleCount: Int, contact: Boolean = true) = EcgPacket(
-        timestampMs = 0L,
-        endTimestampMs = 200L,
-        ecgMv = List(sampleCount) { 0.1f },
-        sequence = List(sampleCount) { it },
-        leadOff = if (contact) EcgPacket.LEAD_OFF_ATTACHED else EcgPacket.LEAD_OFF_DETACHED
-    )
-
     @Test
-    fun `calibration accumulates for the full window before reaching ready`() = runTest {
+    fun `starting a session connects, opens the channel and starts the trackers`() = runTest {
         val f = Fixture(this)
 
-        // runCurrent, not advanceUntilIdle: the latter would fast-forward through the whole
-        // countdown and skip past the state being asserted.
-        f.repository.beginCalibration()
-        runCurrent()
-
-        // Regression guard: this previously ended on the very first packet and dropped
-        // straight back to Idle, so no baseline was ever accumulated.
-        f.sensor.emitEcg(ecgPacket(sampleCount = 600))
-        runCurrent()
-        assertTrue(
-            "Should still be calibrating after one packet",
-            f.repository.sessionState.value is SessionState.Calibrating
-        )
-
-        f.sensor.emitEcg(ecgPacket(sampleCount = 600))
-        runCurrent()
-
-        advanceTimeBy(31_000)
-        runCurrent()
-
-        assertEquals(SessionState.Ready, f.repository.sessionState.value)
-        assertEquals(1_200, f.channel.summary?.sampleCount)
-        assertEquals(EcgPacket.ECG_SAMPLING_HZ, f.channel.summary?.samplingHz)
-        assertTrue(f.channel.summary?.complete == true)
-        f.tearDown()
-    }
-
-    @Test
-    fun `calibration counts down and reports remaining seconds`() = runTest {
-        val f = Fixture(this)
-
-        f.repository.beginCalibration()
-        runCurrent()
-        assertEquals(
-            30,
-            (f.repository.sessionState.value as SessionState.Calibrating).secondsRemaining
-        )
-
-        advanceTimeBy(5_500)
-        runCurrent()
-        assertEquals(
-            25,
-            (f.repository.sessionState.value as SessionState.Calibrating).secondsRemaining
-        )
-        f.tearDown()
-    }
-
-    @Test
-    fun `losing finger contact is reflected in the state`() = runTest {
-        val f = Fixture(this)
-
-        f.repository.beginCalibration()
-        runCurrent()
-
-        f.sensor.emitEcg(ecgPacket(sampleCount = 100, contact = true))
-        runCurrent()
-        assertTrue((f.repository.sessionState.value as SessionState.Calibrating).hasContact)
-
-        f.sensor.emitEcg(ecgPacket(sampleCount = 100, contact = false))
-        runCurrent()
-        assertTrue((f.repository.sessionState.value as SessionState.Calibrating).hasContact.not())
-        f.tearDown()
-    }
-
-    @Test
-    fun `ecg is streamed over the channel during calibration`() = runTest {
-        val f = Fixture(this)
-
-        f.repository.beginCalibration()
-        runCurrent()
-        f.sensor.emitEcg(ecgPacket(sampleCount = 250))
-        runCurrent()
-
-        // Streamed live rather than buffered to the end, so the therapist can watch the
-        // waveform build up - and because 30s at 500 Hz exceeds the message size cap.
-        assertTrue(f.channel.calls.contains("openEcg"))
-        assertEquals(1, f.channel.ecgPackets.size)
-        assertEquals(250, f.channel.ecgPackets.first().ecgMv.size)
-        f.tearDown()
-    }
-
-    @Test
-    fun `too little ecg fails calibration instead of producing a bogus baseline`() = runTest {
-        val f = Fixture(this)
-
-        f.repository.beginCalibration()
-        runCurrent()
-        f.sensor.emitEcg(ecgPacket(sampleCount = 50))
-        runCurrent()
-        advanceTimeBy(31_000)
-        runCurrent()
-
-        assertTrue(f.repository.sessionState.value is SessionState.Error)
-        assertTrue(f.channel.summary?.complete == false)
-        f.tearDown()
-    }
-
-    @Test
-    fun `starting a session stops ecg before starting the continuous trackers`() = runTest {
-        val f = Fixture(this)
-
-        f.repository.beginCalibration()
-        runCurrent()
-        advanceTimeBy(31_000)
-        runCurrent()
-
-        f.sensor.calls.clear()
         f.repository.startSession()
         runCurrent()
 
-        // The SDK returns invalid ECG values if a continuous tracker overlaps it, so the
-        // ordering here is the constraint, not an implementation detail.
-        val stopIndex = f.sensor.calls.indexOf("stopAll")
-        val ppgIndex = f.sensor.calls.indexOf("startPpg")
-        assertTrue("stopAll must precede startPpg", stopIndex in 0 until ppgIndex)
+        assertTrue(f.sensor.calls.containsAll(listOf("connect", "startPpg", "startHr")))
+        assertTrue(f.channel.calls.contains("openPpg"))
         assertEquals(SessionState.Active, f.repository.sessionState.value)
         f.tearDown()
     }
@@ -227,7 +100,7 @@ class SessionStateMachineTest {
         val f = Fixture(this)
         f.channel.setPhoneUnreachable()
 
-        f.repository.beginCalibration()
+        f.repository.startSession()
         runCurrent()
 
         assertTrue(f.repository.sessionState.value is SessionState.Error)
@@ -238,7 +111,6 @@ class SessionStateMachineTest {
     fun `sensor errors are forwarded to the phone`() = runTest {
         val f = Fixture(this)
 
-        // The node id is only known once something has resolved it.
         f.repository.startSession()
         runCurrent()
 
@@ -258,9 +130,32 @@ class SessionStateMachineTest {
         f.repository.pauseSession()
         runCurrent()
 
-        // The desktop gates its buttons on these, so the names must stay stable.
         assertTrue(f.channel.states.contains("ACTIVE"))
         assertTrue(f.channel.states.contains("PAUSED"))
+        f.tearDown()
+    }
+
+    @Test
+    fun `the accelerometer starts only after the session is active`() = runTest {
+        val f = Fixture(this)
+
+        f.repository.startSession()
+        runCurrent()
+
+        assertEquals(SessionState.Active, f.repository.sessionState.value)
+        assertTrue(f.sensor.calls.contains("startAccel"))
+        f.tearDown()
+    }
+
+    @Test
+    fun `a motion failure leaves the session running`() = runTest {
+        val f = Fixture(this)
+        f.sensor.accelFailure = IllegalStateException("no accelerometer")
+
+        f.repository.startSession()
+        runCurrent()
+
+        assertEquals(SessionState.Active, f.repository.sessionState.value)
         f.tearDown()
     }
 }

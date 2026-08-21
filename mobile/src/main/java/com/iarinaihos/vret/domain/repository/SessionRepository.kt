@@ -11,28 +11,28 @@ interface SessionRepository {
 
     val sessionPhase: StateFlow<SessionPhase>
 
-    /** Watch-reported state, so the therapist sees what the watch is actually doing. */
+    // Watch reported state
     val watchState: StateFlow<String>
 
-    /** Most recent computed reading; null until the first window fills. */
+    // Most recent computed reading
     val latestSample: StateFlow<BiometricSample?>
 
-    /** Every computed reading, for charting. */
+    // Every computed reading, for charting
     fun getLiveBiometrics(): Flow<BiometricSample>
 
-    /** Threshold breaches, already de-duplicated by the evaluator. */
+    // Threshold breaches, already de-duplicated by the evaluator
     fun getAlerts(): Flow<Alert>
 
-    /** Recent raw PPG green samples, for the live waveform display. */
+    // Recent raw PPG green samples, for the live waveform display
     val ppgWaveform: StateFlow<List<Int>>
 
-    /** The watch's own validated heart rate, kept as an independent cross-check against PPG. */
+    // The watch's own validated heart rate, kept as an independent cross-check against PPG
     val watchHeartRate: StateFlow<Int?>
 
-    /** Human-readable sensor problems reported by the watch. */
+    // Human-readable sensor problems reported by the watch
     val sensorError: StateFlow<String?>
 
-    /** Countdown shown while the resting baseline capture is running. */
+    // Countdown shown while the resting baseline capture is running
     val calibrationSecondsRemaining: StateFlow<Int>
 
     /**

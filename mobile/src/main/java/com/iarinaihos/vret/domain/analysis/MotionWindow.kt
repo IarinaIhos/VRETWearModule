@@ -4,19 +4,8 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
-/**
- * How much the wrist was moving, over the same spans the PPG windows cover.
- *
- * A deliberate mirror of [PpgWindow]: same batch envelope, same even spreading of samples across
- * the interval the watch reported, same rolling trim. The two streams are only comparable
- * because they are timestamped the same way, and the cheapest way to guarantee that is for the
- * code to look the same.
- *
- * Motion is stored already converted to **g above gravity**, so nothing downstream has to know
- * about sensor counts.
- *
- * Not thread safe; the caller holds it behind a lock, as it does [PpgWindow].
- */
+/** Rolling window of wrist motion, mirroring PpgWindow so the two streams stay comparable
+ * by timestamp. Not thread safe; held behind a lock*/
 class MotionWindow(
     private val config: MotionConfig = MotionConfig(),
     private val windowMs: Long = DEFAULT_WINDOW_MS
@@ -32,18 +21,8 @@ class MotionWindow(
         timestamps.clear()
     }
 
-    /**
-     * Adds one batch, converting each sample to g above gravity.
-     *
-     * ```
-     * motion = | ‖(x, y, z)‖ / gravityCounts − 1 |
-     * ```
-     *
-     * Dividing by the gravity reference before subtracting expresses the result in g rather
-     * than in counts, which is what lets one set of thresholds apply across devices. The
-     * absolute value is taken because only the magnitude of the disturbance matters — a wrist
-     * accelerating downwards is no less in motion than one accelerating upwards.
-     */
+    /** Converts each sample to motion = |magnitude(x,y,z)/gravityCounts - 1|, in g above
+     * gravity, so the same thresholds apply across devices*/
     fun add(
         x: List<Int>,
         y: List<Int>,
@@ -75,19 +54,8 @@ class MotionWindow(
         }
     }
 
-    /**
-     * Scores the motion that occurred during one PPG window.
-     *
-     * Takes the PPG snapshot's own `startMs`/`endMs` rather than scoring "the most recent 30
-     * seconds", and that distinction is the whole point. The two streams are batched and
-     * delivered independently, so their buffers are never in step; scoring by wall-clock recency
-     * would attach one window's motion to a different window's beats, which is precisely the
-     * error this design exists to avoid.
-     *
-     * Returns null when the span is not covered well enough to say anything — an unsupported
-     * accelerometer, a dropped channel, or a window older than the motion buffer. Null means
-     * "unknown", never "still", and the caller must treat it as such.
-     */
+    /** Scores the motion inside one PPG window's own time span. Returns null when the span
+     * is not covered well enough */
     fun scoreOver(startMs: Long, endMs: Long): MotionScore? {
         if (endMs <= startMs) return null
 
@@ -109,8 +77,7 @@ class MotionWindow(
             activeFraction = active.toDouble() / selected.size,
             sampleCount = selected.size,
             spanMs = spanMs,
-            // Only sought when there is enough movement to plausibly carry a rhythm; the
-            // autocorrelation of a still wrist is noise chasing noise.
+            // only sought when there is enough movement to carry a rhythm
             cadenceHz = if (level > config.mFloor) {
                 MotionSpectrum.dominantCadenceHz(selected, effectiveHz)
             } else {
@@ -127,62 +94,40 @@ class MotionWindow(
     }
 
     companion object {
-        /**
-         * Longer than the PPG window it serves.
-         *
-         * A window is scored after its PPG has been collected and analysed, so by then the
-         * oldest motion belonging to it is already older than the window length. The margin
-         * keeps it in the buffer long enough to be found.
-         */
+        /** Longer than the PPG window it serves, so a window's oldest motion is still
+         * buffered when the window is scored*/
         const val DEFAULT_WINDOW_MS = 45_000L
 
-        /** Below this, an average is describing a handful of samples rather than the window. */
+        /** Below this, an average describes a handful of samples rather than the window*/
         const val MIN_SAMPLES_FOR_SCORE = 10
 
-        /** Reported for tuning: how bad the worst of the window was, not just its average. */
+        /** Reported for tuning: how bad the worst of the window was, not just its average*/
         const val PEAK_PERCENTILE = 0.90
     }
 }
 
-/**
- * What the wrist was doing during one analysis window.
- *
- * [motionLevel] is the intensity and [activeFraction] is how much of the window was
- * contaminated. They answer different questions and a single figure cannot replace both: a
- * brief violent movement and a constant tremor can average the same, while the fraction tells
- * them apart.
- */
+/** Motion during one analysis window: motionLevel is the intensity, activeFraction how much
+ * of the window was contaminated*/
 data class MotionScore(
-    /** Mean motion in g above gravity. Drives the confidence weights. */
+    /** Mean motion in g above gravity; drives the confidence weights*/
     val motionLevel: Double,
-    /** 90th percentile, in g. Reported for threshold tuning; not used in weighting. */
+    /** 90th percentile, in g; reported for threshold tuning, not used in weighting*/
     val peakLevel: Double,
-    /** Fraction of samples above the still-wrist floor, 0..1. */
+    /** Fraction of samples above the still-wrist floor, 0..1*/
     val activeFraction: Double,
     val sampleCount: Int,
     val spanMs: Long,
-    /**
-     * The dominant rhythmic frequency of the movement, in Hz, when one clearly exists.
-     *
-     * Walking swings the wrist at the step rate — squarely inside the PPG band-pass, where no
-     * filter can separate it from pulse by frequency. Knowing the cadence lets the HR path
-     * reject beats that are really steps. Null when the movement is arrhythmic or too weak.
-     */
+    /** Dominant rhythmic frequency of the movement in Hz; lets the HR path reject beats that
+     * are really steps. Null when the movement is arrhythmic or too weak*/
     val cadenceHz: Double? = null
 )
 
-/**
- * Finds the step rate in a stretch of wrist motion, by autocorrelation.
- *
- * Autocorrelation rather than a Fourier bin because the question is "is there one dominant
- * period, and what is it?" — a normalised autocorrelation peak answers both at once, and its
- * height is a ready-made confidence measure: rhythmic walking scores far above the
- * [MotionConfig.CADENCE_MIN_AUTOCORR] bar, fidgeting stays below it.
- */
+/** Finds the step rate in wrist motion by autocorrelation; the normalised peak height
+ * doubles as a confidence measure*/
 object MotionSpectrum {
 
     fun dominantCadenceHz(samples: List<Double>, hz: Double): Double? {
-        // A couple of strides minimum; less cannot establish periodicity.
+        // a couple of strides minimum
         if (hz <= 0.0 || samples.size < (hz * 3).toInt()) return null
 
         val mean = samples.average()
@@ -207,15 +152,7 @@ object MotionSpectrum {
         }
         if (bestR < MotionConfig.CADENCE_MIN_AUTOCORR) return null
 
-        /*
-         * The *smallest* strong lag, not the strongest lag.
-         *
-         * A periodic signal correlates with itself at every multiple of its period, and the peak
-         * at twice the period is routinely as tall as the one at the period itself — taking the
-         * global maximum therefore reports the subharmonic: a 2 Hz walk read as 1 Hz, and the
-         * step-period rejection then aimed at the wrong intervals. The fundamental is the first
-         * lag that is both a local peak and nearly as strong as the best.
-         */
+        // take the smallest strong local peak, not the global maximum
         for (lag in minLag..maxLag) {
             val i = lag - minLag
             val r = correlations[i]
@@ -227,6 +164,6 @@ object MotionSpectrum {
         return null
     }
 
-    /** How close to the tallest peak the fundamental's own peak must come. */
+    /** How close to the tallest peak the fundamental's own peak must come*/
     private const val SUBHARMONIC_FRACTION = 0.85
 }

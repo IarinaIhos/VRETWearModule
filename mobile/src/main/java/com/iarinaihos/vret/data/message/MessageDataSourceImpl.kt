@@ -12,25 +12,15 @@ import kotlinx.coroutines.tasks.await
 class MessageDataSourceImpl(private val context: Context) : MessageDataSource {
 
     private val _hrStream = MutableSharedFlow<String>(extraBufferCapacity = 32)
-    // Replay so a listener that subscribes late still sees the summary; it arrives exactly once
-    // and losing it would strand the therapist on a spinner.
-    private val _calibrationStream = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 4)
     private val _stateStream = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 16)
     private val _sensorErrorStream = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     override fun getHrStream(): Flow<String> = _hrStream.asSharedFlow()
-    override fun getCalibrationStream(): Flow<String> = _calibrationStream.asSharedFlow()
     override fun getStateStream(): Flow<String> = _stateStream.asSharedFlow()
     override fun getSensorErrorStream(): Flow<String> = _sensorErrorStream.asSharedFlow()
 
-    /**
-     * Names the node it sent to.
-     *
-     * "Sent command START" on its own is not evidence the watch heard anything: the call
-     * succeeds whenever the message reaches *a* node, so a stale or wrong node id produces an
-     * indistinguishable success. Recording the destination is what lets that be compared
-     * against the node the watch believes it is.
-     */
+    /**sendMessage reports success even when the node id is stale, so the destination is logged
+     * to allow checking it against the node the watch actually has*/
     override suspend fun sendCommand(watchNodeId: String, command: String) {
         try {
             Wearable.getMessageClient(context)
@@ -42,14 +32,8 @@ class MessageDataSourceImpl(private val context: Context) : MessageDataSource {
         }
     }
 
-    /**
-     * Reports every candidate, not just the chosen one.
-     *
-     * `firstOrNull` over the capability's nodes is a silent coin-toss when more than one node
-     * advertises it — a second watch, or a stale registration that has not yet expired. The
-     * chosen node then receives commands the real watch never sees, and every log on both sides
-     * looks healthy. If this ever prints more than one node, that ambiguity is the bug.
-     */
+    /** more than one node can advertise the capability (a second watch, or a stale registration),
+     * so all candidates are logged before the first one is picked*/
     override suspend fun discoverWatchNodeId(): String? = try {
         val nodes = Wearable.getCapabilityClient(context)
             .getCapability(WATCH_CAPABILITY, CapabilityClient.FILTER_REACHABLE)
@@ -72,10 +56,6 @@ class MessageDataSourceImpl(private val context: Context) : MessageDataSource {
         _hrStream.tryEmit(json)
     }
 
-    fun emitCalibrationMessage(json: String) {
-        _calibrationStream.tryEmit(json)
-    }
-
     fun emitStateMessage(json: String) {
         _stateStream.tryEmit(json)
     }
@@ -85,7 +65,6 @@ class MessageDataSourceImpl(private val context: Context) : MessageDataSource {
     }
 
     override fun resetReplayedState() {
-        _calibrationStream.resetReplayCache()
         _stateStream.resetReplayCache()
     }
 

@@ -1,4 +1,4 @@
-import type { Command, CommandType } from '@domain/command'
+import type { PhoneCommand, PhoneCommandType } from '@domain/command'
 import type {
   DevicePresence,
   Patient,
@@ -7,6 +7,7 @@ import type {
   Therapist
 } from '@domain/clinic'
 import type { LiveSnapshot } from '@domain/live'
+import type { VrCommand, VrCommandRequest, VrPresence } from '@domain/vr'
 import type { PatientNote, SessionNote } from '@domain/note'
 import type { Session, SessionReport } from '@domain/session'
 
@@ -116,9 +117,50 @@ export interface SessionIndexWriter {
   register(sessionId: string, therapistId: string, patientId: string): Promise<void>
 }
 
-export interface CommandChannel {
-  issue(sessionId: string, type: CommandType, issuedBy: string): Promise<string>
-  observe(sessionId: string, listener: (commands: readonly Command[]) => void): Unsubscribe
+/**
+ * One channel per consumer, on purpose. The phone and the headset have different vocabularies,
+ * different failure modes and different panels reporting them; a shared channel would hand
+ * every subscriber both devices' traffic and make each one filter out the other's. Whether the
+ * two channels share a transport underneath is the adapters' business.
+ */
+export interface PhoneCommandChannel {
+  issue(sessionId: string, type: PhoneCommandType, issuedBy: string): Promise<string>
+  observe(
+    sessionId: string,
+    listener: (commands: readonly PhoneCommand[]) => void
+  ): Unsubscribe
+}
+
+export interface VrCommandChannel {
+  issue(sessionId: string, request: VrCommandRequest, issuedBy: string): Promise<string>
+  observe(sessionId: string, listener: (commands: readonly VrCommand[]) => void): Unsubscribe
+}
+
+/**
+ * The headset's side of the deployment: pointing it at a session and knowing it is alive.
+ *
+ * The device id is configured on the console once per headset — it is shown on the headset's
+ * debug overlay while idle, and there is deliberately no way to enumerate devices from here
+ * (the presence rules only allow reading a device you already know).
+ */
+export interface VrGateway {
+  /**
+   * Registers the session for the RTDB rules and points the headset at it. The headset
+   * re-attaches within seconds of the link changing; no restart on the Unity side.
+   */
+  attach(vrDeviceId: string, sessionId: string, therapistId: string): Promise<void>
+  observePresence(
+    vrDeviceId: string,
+    listener: (presence: VrPresence | null) => void
+  ): Unsubscribe
+  /**
+   * Whether this console can currently reach the Realtime Database.
+   *
+   * The VR controls key off this rather than queueing offline: Unity refuses any command whose
+   * `issuedAt` is over a minute old at receipt, so a press that cannot reach the server within
+   * that minute is guaranteed to be skipped. Better a disabled button than a dead one.
+   */
+  observeConnected(listener: (connected: boolean) => void): Unsubscribe
 }
 
 /**

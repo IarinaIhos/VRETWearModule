@@ -26,7 +26,6 @@ class SessionViewModel(
     val lastSessionSummary = sessionRepository.lastSessionSummary
 
     val profile = calibrationRepository.calibrationProfile
-    val calibrationWaveform = calibrationRepository.calibrationWaveform
     val calibrationRrIntervals = calibrationRepository.calibrationRrIntervals
 
     private val _alerts = MutableStateFlow<List<Alert>>(emptyList())

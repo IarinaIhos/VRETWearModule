@@ -6,10 +6,8 @@ import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.Wearable
 import com.iarinaihos.vret.data.sensor.AccelPacket
-import com.iarinaihos.vret.data.sensor.EcgPacket
 import com.iarinaihos.vret.data.sensor.HrPacket
 import com.iarinaihos.vret.data.sensor.PpgPacket
-import com.iarinaihos.vret.domain.model.CalibrationSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -23,13 +21,9 @@ import java.io.IOException
 import java.io.OutputStream
 
 class WearChannelDataSource(private val context: Context) : ChannelDataSource {
-
-    // encodeDefaults matters: leadOff and the status lists carry defaults that the
-    // phone needs to see explicitly.
     private val json = Json { encodeDefaults = true }
 
     private val ppgWriter = ChannelWriter(PATH_PPG)
-    private val ecgWriter = ChannelWriter(PATH_ECG)
     private val accelWriter = ChannelWriter(PATH_ACCEL)
 
     override suspend fun discoverPhoneNodeId(): String? = try {
@@ -58,20 +52,8 @@ class WearChannelDataSource(private val context: Context) : ChannelDataSource {
 
     override suspend fun closeAccelChannel() = accelWriter.close()
 
-    override suspend fun openEcgChannel(phoneNodeId: String) = ecgWriter.open(phoneNodeId)
-
-    override suspend fun sendEcgPacket(packet: EcgPacket) =
-        ecgWriter.write(json.encodeToString(packet))
-
-    override suspend fun closeEcgChannel() = ecgWriter.close()
-
     override suspend fun sendHrPacket(phoneNodeId: String, packet: HrPacket) =
         sendMessage(phoneNodeId, PATH_HR, json.encodeToString(packet))
-
-    override suspend fun sendCalibrationSummary(
-        phoneNodeId: String,
-        summary: CalibrationSummary
-    ) = sendMessage(phoneNodeId, PATH_CALIBRATION, json.encodeToString(summary))
 
     override suspend fun sendSessionState(phoneNodeId: String, state: String) =
         sendMessage(phoneNodeId, PATH_STATE, JsonObject(mapOf("state" to JsonPrimitive(state))).toString())
@@ -98,44 +80,28 @@ class WearChannelDataSource(private val context: Context) : ChannelDataSource {
         }
     }
 
-    /**
-     * Newline-delimited JSON over a single channel, matching the phone's line-based reader.
-     * Serialised writes keep interleaved packets from corrupting the stream.
-     */
+    // Writes are serialised so interleaved packets cannot corrupt the stream
     private inner class ChannelWriter(private val path: String) {
 
         private val mutex = Mutex()
         private var channel: ChannelClient.Channel? = null
         private var stream: OutputStream? = null
 
-        /**
-         * Bounded, because these two awaits have no timeout of their own.
-         *
-         * `openChannel` and `getOutputStream` wait indefinitely on a phone that is gone,
-         * reinstalling, or simply not listening on this path. The caller holds the session's
-         * transition lock while this runs, so an indefinite wait does not merely fail to open a
-         * channel — it wedges the state machine, and every later START and STOP queues behind it
-         * with nothing logged anywhere. That is exactly how a phone reinstall took the watch
-         * down mid-session.
-         *
-         * A timeout turns that into a channel that failed to open, which the session can survive
-         * and a log can explain.
-         */
+        /** openChannel and getOutputStream wait forever when the phone is unreachable or not
+         * listening on this path - the Wearable API has no deadline of its own. open() runs
+         * while the repository holds its transition lock, so an endless wait here would also
+         * block every later command (including STOP) behind that lock. The timeout turns
+         * "stuck forever" into a logged failure the session can react to*/
         suspend fun open(nodeId: String) {
             mutex.withLock {
-                if (channel != null) {
-                    Log.d(TAG, "Channel $path is already open - reusing it")
-                    return@withLock
-                }
+                if (channel != null) return@withLock
                 try {
                     val client = Wearable.getChannelClient(context)
-                    Log.d(TAG, "Opening channel $path to $nodeId")
                     withTimeout(OPEN_TIMEOUT_MS) {
                         val opened = client.openChannel(nodeId, path).await()
                         channel = opened
                         stream = client.getOutputStream(opened).await()
                     }
-                    Log.d(TAG, "Opened channel $path")
                 } catch (e: TimeoutCancellationException) {
                     Log.e(
                         TAG,
@@ -144,7 +110,6 @@ class WearChannelDataSource(private val context: Context) : ChannelDataSource {
                     )
                     closeLocked()
                 } catch (e: CancellationException) {
-                    // Someone cancelled us rather than the clock running out; do not swallow it.
                     closeLocked()
                     throw e
                 } catch (e: Exception) {
@@ -184,16 +149,9 @@ class WearChannelDataSource(private val context: Context) : ChannelDataSource {
         const val TAG = "VRET_WEAR"
         const val PHONE_CAPABILITY = "vret_phone_app"
         const val PATH_PPG = "/ppg"
-        const val PATH_ECG = "/ecg"
         const val PATH_ACCEL = "/accel"
-
-        /**
-         * Generous for a healthy pairing over Bluetooth, short enough that a therapist watching
-         * a stalled start learns something within a few seconds.
-         */
         const val OPEN_TIMEOUT_MS = 8_000L
         const val PATH_HR = "/hr"
-        const val PATH_CALIBRATION = "/calibration"
         const val PATH_STATE = "/state"
         const val PATH_ERROR = "/sensor_error"
     }

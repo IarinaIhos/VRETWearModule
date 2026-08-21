@@ -15,107 +15,44 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
-/**
- * Stands in for a paired watch so the phone can be exercised on a single emulator.
- *
- * Emulator-to-emulator Data Layer pairing is not possible: Play Services only exposes
- * `Wearable.API` via the companion app, and the current companion app pairs over Bluetooth
- * only. This replaces just that transport hop - synthetic packets are pushed through the real
- * channel and message flows, so the listener parsing, R-peak detection, sliding window,
- * baseline derivation and alert evaluation all run exactly as they would with a real watch.
- *
- * Selected only when the build was assembled with `-PsimulatedWatch=true`.
- */
+/** Stands in for a paired watch so the phone can run on a single emulator (emulator-to-emulator
+ * Data Layer pairing is not possible). Only the transport is replaced: synthetic packets go
+ * through the real channel and message flows, so parsing, beat detection, windowing and
+ * alerting all run as with a real watch. Selected by the simulatedWatch build flag*/
 class SimulatedWatch(
     private val channelDataSource: MobileChannelDataSourceImpl,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 ) : MessageDataSource {
 
     private val _hrStream = MutableSharedFlow<String>(extraBufferCapacity = 32)
-    private val _calibrationStream = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 4)
     private val _stateStream = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 16)
     private val _sensorErrorStream = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     override fun getHrStream(): Flow<String> = _hrStream.asSharedFlow()
-    override fun getCalibrationStream(): Flow<String> = _calibrationStream.asSharedFlow()
     override fun getStateStream(): Flow<String> = _stateStream.asSharedFlow()
     override fun getSensorErrorStream(): Flow<String> = _sensorErrorStream.asSharedFlow()
 
-    private var calibrationJob: Job? = null
     private var sessionJob: Job? = null
 
     override suspend fun discoverWatchNodeId(): String = SIMULATED_NODE
 
     override fun resetReplayedState() {
-        _calibrationStream.resetReplayCache()
         _stateStream.resetReplayCache()
     }
 
     override suspend fun sendCommand(watchNodeId: String, command: String) {
         Log.i(TAG, "SIMULATED WATCH received $command")
         when (command) {
-            "CALIBRATE" -> startCalibration()
-            "START" -> startSession()
+            "START", "RESUME" -> startSession()
             "PAUSE", "STOP" -> stopSession()
-            "RESUME" -> startSession()
             else -> Log.w(TAG, "SIMULATED WATCH ignoring $command")
         }
     }
 
-    // ---------------- calibration ----------------
-
-    private fun startCalibration() {
-        calibrationJob?.cancel()
-        sessionJob?.cancel()
-        calibrationJob = scope.launch {
-            emitState("CALIBRATING")
-
-            // A resting rhythm, matching what the real watch captures over 30 seconds of ECG.
-            val rr = SyntheticSignals.rrSeries(
-                meanRrMs = RESTING_RR_MS,
-                beats = CALIBRATION_BEATS,
-                variabilityMs = RESTING_VARIABILITY_MS
-            )
-            val waveform = SyntheticSignals.ecgWaveform(rr, SyntheticSignals.ECG_HZ)
-
-            val batch = SyntheticSignals.ECG_HZ / BATCHES_PER_SECOND
-            var sent = 0
-            var offset = 0
-            while (offset < waveform.size) {
-                val slice = waveform.subList(offset, minOf(offset + batch, waveform.size))
-                val now = System.currentTimeMillis()
-                channelDataSource.emitEcgLine(
-                    """{"timestampMs":$now,"endTimestampMs":${now + BATCH_MS},""" +
-                        """"ecgMv":${slice.joinToString(",", "[", "]")},""" +
-                        """"sequence":[],"leadOff":0}"""
-                )
-                sent += slice.size
-                offset += batch
-                delay(BATCH_MS)
-            }
-
-            val finished = System.currentTimeMillis()
-            _calibrationStream.emit(
-                """{"startedAtMs":${finished - CALIBRATION_MS},"endedAtMs":$finished,""" +
-                    """"sampleCount":$sent,"samplingHz":${SyntheticSignals.ECG_HZ},""" +
-                    """"contactLossCount":0,"complete":true}"""
-            )
-            emitState("READY")
-            Log.i(TAG, "SIMULATED WATCH finished calibration with $sent ECG samples")
-        }
-    }
-
-    // ---------------- session ----------------
-
-    /**
-     * Streams PPG and heart rate, and deliberately ramps toward a stressed rhythm partway
-     * through: the rate climbs and beat-to-beat variability collapses. Without that the
-     * synthetic patient would sit exactly on their own baseline forever and no threshold
-     * would ever be crossed, so the alerting path would go untested.
-     */
+    /** Streams PPG and heart rate, ramping toward a stressed rhythm partway through; without
+     * the ramp the synthetic patient would stay on its baseline and no alert would ever fire*/
     private fun startSession() {
         sessionJob?.cancel()
-        calibrationJob?.cancel()
         sessionJob = scope.launch {
             emitState("ACTIVE")
             val startedAt = System.currentTimeMillis()
@@ -130,7 +67,6 @@ class SimulatedWatch(
                 val variability = (RESTING_VARIABILITY_MS -
                     (RESTING_VARIABILITY_MS - STRESSED_VARIABILITY_MS) * stress).roundToInt()
 
-                // Enough beats to synthesise one second of pulse, plus a little overlap.
                 val beats = List(BEATS_PER_CHUNK) {
                     meanRr + random.nextInt(-variability, variability + 1)
                 }
@@ -152,7 +88,7 @@ class SimulatedWatch(
                     delay(BATCH_MS)
                 }
 
-                // The watch's own validated heart rate, as an independent cross-check.
+                // the watch's own heart rate, kept as an independent cross-check
                 val bpm = (60_000.0 / carryover.average()).roundToInt()
                 _hrStream.emit(
                     """{"timestampMs":${System.currentTimeMillis()},"hr":$bpm,""" +
@@ -162,7 +98,7 @@ class SimulatedWatch(
         }
     }
 
-    /** Zero while resting, ramping to one as the simulated exposure takes effect. */
+    /** Zero while resting, ramping to one as the simulated exposure takes effect*/
     private fun stressFactor(elapsedMs: Long): Double = when {
         elapsedMs < RAMP_START_MS -> 0.0
         elapsedMs > RAMP_END_MS -> 1.0
@@ -186,16 +122,13 @@ class SimulatedWatch(
         const val BATCHES_PER_SECOND = 5
         const val BATCH_MS = 1_000L / BATCHES_PER_SECOND
 
-        const val CALIBRATION_BEATS = 37
-        const val CALIBRATION_MS = 30_000L
-
         const val RESTING_RR_MS = 800
         const val RESTING_VARIABILITY_MS = 30
 
-        /** About 97 bpm, past the +30% heart rate threshold for an 75 bpm baseline. */
+        /** About 97 bpm, past the +30% heart rate threshold for a 75 bpm baseline*/
         const val STRESSED_RR_MS = 620
 
-        /** Near-flat variability, which collapses RMSSD far below the 50% floor. */
+        /** Near-flat variability, far below the 50% RMSSD drop threshold*/
         const val STRESSED_VARIABILITY_MS = 4
 
         const val RAMP_START_MS = 45_000L

@@ -5,16 +5,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_HEALTH" />
     <!--
-        Sensor permissions per the Samsung Health Sensor SDK guide.
-
-        BODY_SENSORS alone covers every tracker only while targetSdk is 35 or lower. This app
-        targets 36, where the SDK requires a separate permission per sensor family:
-            heart rate -> health.READ_HEART_RATE
-            PPG        -> health.READ_OXYGEN_SATURATION
-            ECG        -> sensormanager.permission.READ_ADDITIONAL_HEALTH_DATA
-        Declaring only BODY_SENSORS at targetSdk 36 yields PERMISSION_ERROR from every tracker,
-        which is exactly what was observed on a Galaxy Watch 4. BODY_SENSORS is kept so the app
-        still works on watches running older platform versions.
+        Sensor permissions per the Samsung Health Sensor SDK guide. BODY_SENSORS alone covers
+        the trackers only up to targetSdk 35; from 36 the SDK requires one permission per
+        sensor family. BODY_SENSORS is kept for watches on older platform versions.
     -->
     <uses-permission android:name="android.permission.BODY_SENSORS" />
     <uses-permission android:name="android.permission.BODY_SENSORS_BACKGROUND" />
@@ -22,16 +15,12 @@
     <uses-permission android:name="android.permission.health.READ_OXYGEN_SATURATION" />
     <uses-permission
         android:name="com.samsung.android.hardware.sensormanager.permission.READ_ADDITIONAL_HEALTH_DATA" />
+    <!-- Required (granted, not merely declared) for the health foreground service type. -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
-    <!--
-        A "health" foreground service needs FOREGROUND_SERVICE_HEALTH plus at least one of a
-        set of sensor permissions, and BODY_SENSORS is not one of them on API 36. This one is
-        a normal permission (granted at install, no prompt) and applies anyway: ECG samples
-        at 500 Hz, well past the 200 Hz high-rate threshold.
-    -->
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Lets the calibration request surface the app when ECG needs the foreground. -->
+    <!-- Let a command surface the app via a full screen intent when the screen is off. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <uses-feature android:name="android.hardware.type.watch" />

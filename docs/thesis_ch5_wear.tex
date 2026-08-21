@@ -1,0 +1,340 @@
+% =====================================================================
+% Chapter 5 -- The Watch Application (acquisition and transport)
+% Insert after the current section "Architectural Patterns and Sensor Access".
+% Chapter 4 already references \label{sec:watchimpl}, so the label must stay.
+% Figures to prepare: watch layered architecture; session-start sequence.
+% =====================================================================
+
+\section{The Watch Application}\label{sec:watchimpl}
+The watch application realises the acquisition role assigned to the wearable
+device in the conceptual architecture: it samples the photoplethysmography and
+acceleration signals, timestamps them, and streams them to the relay phone,
+while presenting the patient with nothing beyond a read-only indication of the
+session's state (\reqFR{fr15}, \reqNFR{nfr2}). The present section describes
+its internal structure, the acquisition of the signals through the
+manufacturer's interface, the transport of those signals to the phone, and the
+mechanisms by which the application operates unattended for the duration of an
+exposure. It closes with the approaches that were implemented and subsequently
+abandoned, and the reasons for their abandonment.
+
+\subsection{Internal Structure}
+The application follows the layered arrangement introduced in
+Section~5.3\footnote{Adjust the reference to the final number of the
+``Architectural Patterns and Sensor Access'' section.}, with four packages
+whose dependencies point strictly downward.
+
+The \textit{presentation} layer comprises a single activity
+(\texttt{MainActivity}), a view model (\texttt{SessionViewModel}), and one
+Compose screen (\texttt{SessionScreen}) that maps each session state onto a
+headline, an explanatory line, and a colour-coded marker; the palette inverts
+while monitoring is in progress, so that an active session is recognisable at
+a glance. The screen contains no interactive control whatever, in accordance
+with the requirement that the patient bear no burden of interaction.
+
+The \textit{domain} layer holds the substance of the application. Its central
+class, \texttt{SessionRepositoryImpl}, departs deliberately from the
+conventional reading of the repository pattern: rather than caching retrieved
+data, it is a stateful service that owns the session state machine --- a
+\texttt{StateFlow} over the sealed states \textit{Idle}, \textit{Active},
+\textit{Paused}, \textit{Stopped}, and \textit{Error} --- together with the
+coroutines that pump sensor data towards the phone. Every transition is
+serialised by a mutex, so that two commands arriving in quick succession
+cannot interleave their steps and leave the device in a state that belongs to
+neither. Each state carries a stable wire name that is reported to the phone
+upon every transition; since the therapist's console conditions its controls
+on these names, they constitute a contract rather than display text. The
+domain layer declares two further interfaces --- \texttt{SensorDataSource} and
+\texttt{ChannelDataSource} --- through which it reaches the sensors and the
+phone, and a third, \texttt{ForegroundServiceController}, through which it
+governs the foreground service without holding a reference to any Android
+component.
+
+The \textit{data} layer provides the implementations. For each of the two
+interfaces there exist a production implementation
+(\texttt{SamsungSensorDataSource}, \texttt{WearChannelDataSource}) and a
+synthetic one (\texttt{FakeSensorDataSource}, which replays deterministic
+waveforms generated from a known sequence of inter-beat intervals, and
+\texttt{LoopbackChannelDataSource}, which logs what would have been
+transmitted). The synthetic implementations are selected independently of one
+another by build-time flags, which yields a useful intermediate configuration:
+an emulator, which lacks the manufacturer's sensor service, may combine
+synthetic sensors with the genuine transport, so that the phone side of the
+system is exercised by data that actually crosses the device boundary.
+
+A single composition root, \texttt{WearAppContainer}, constructs the
+repository and binds the implementations to the interfaces. It is a
+process-wide singleton, and deliberately so: the activity and the service that
+receives the phone's commands must observe and drive the \emph{same} state
+machine. An earlier revision allowed each to construct its own repository,
+with the consequence that commands operated one state machine while the
+display observed another, and the watch face reported a session that never
+appeared to begin. The container also owns the coroutine scope on which
+commands execute, for reasons given in Section~\ref{subsec:wear-unattended}.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\textwidth,keepaspectratio]{Figures/wear_architecture.png}
+\caption{Layered architecture of the watch application. Arrows denote
+compile-time dependencies; the dashed elements are the synthetic
+implementations selected by build flags.}
+\label{fig:wear-architecture}
+\end{figure}
+
+\subsection{Sensor Acquisition}\label{subsec:wear-acquisition}
+\texttt{SamsungSensorDataSource} is the only class in the system that touches
+the manufacturer's interface, and it confines every peculiarity of that
+interface behind the neutral \texttt{SensorDataSource} boundary
+(\reqNFR{nfr18}).
+
+The first such peculiarity is that the connection to the Samsung Health
+Tracking Service is asynchronous: the connect call returns immediately and
+success is announced later through a callback. A tracker requested before
+that announcement intermittently yields nothing, a failure that depends on
+which of the two events happens to occur first. The implementation therefore
+bridges the callback to a suspendable await, bounded at ten seconds, so that
+acquisition begins only on a confirmed connection and a hung service produces
+a reported error rather than an indefinite wait (\reqNFR{nfr5}).
+
+The photoplethysmography tracker is requested in its single-channel green
+form where the device offers it, with the multi-wavelength continuous tracker
+as a fallback. The two forms expose their data under \emph{different key
+sets}, and the interface's behaviour for an absent key is to return the
+type's default value --- zero --- rather than an error. Read with the wrong
+key set, a healthy sensor therefore produces a silent stream of zeros that is
+indistinguishable from a dead one. The implementation guards against this by
+attempting both key sets for every sample and by logging, once per session,
+which set actually carries values, so that a silent stream is a diagnosable
+condition rather than a mystery. Each sample crosses the boundary together
+with its per-sample quality status, which the phone's beat detector later
+uses to mask unusable samples; and heart-rate packets are emitted even when
+the sensor reports poor skin contact, so that a loss of contact appears on
+the therapist's display as a gap rather than as a frozen value that resembles
+a stable patient (\reqNFR{nfr3}, \reqNFR{nfr8}).
+
+Acceleration is transported as raw integer counts, without conversion. The
+scale of these counts --- how many correspond to one unit of gravitational
+acceleration --- is a device-specific constant that the interface does not
+publish, and it is the one quantity in the motion path that cannot be
+guessed: an error in it scales every motion figure by the same factor. In
+keeping with the principle that no nominal sensor characteristic be assumed
+(\reqNFR{nfr16}), the constant was measured rather than taken from the part's
+nominal specification. A diagnostic in the data source accumulates
+approximately five seconds of samples from a still device and reports the
+distribution of the acceleration magnitude; performed in three orientations,
+the measurement gave the values of Table~\ref{tab:gravity-reference}. The
+mean, 4141 counts, was adopted as the reference. The nominal figure of 4096,
+which the part's 16-bit $\pm$8\,g range would suggest, lies 2.3\,\% below the
+measured resting magnitude; used as the reference, it would cause a perfectly
+still wrist to register 0.023\,g of apparent motion --- above the still-wrist
+threshold, so that every resting window would have been classified as active.
+The per-axis means recorded alongside the magnitude provide a consistency
+check: rotating the device redistributes the acceleration across the axes
+while leaving the magnitude unchanged, which is the behaviour expected of a
+gravity vector and confirms that the axes are what they are taken to be.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Orientation} & \textbf{Magnitude (counts)} & \textbf{Std.\ dev.} \\
+\midrule
+Flat    & 4190.6 & 15.4 \\
+On edge & 4142.8 & 19.0 \\
+Upright & 4088.8 & 26.6 \\
+\midrule
+Mean (adopted reference) & 4141 & --- \\
+\bottomrule
+\end{tabular}
+\caption{Measured still-device acceleration magnitude on the Galaxy Watch5
+Pro, in raw sensor counts, across three orientations. The worst-case
+orientation error of the adopted mean is $\pm$1.25\,\%.}
+\label{tab:gravity-reference}
+\end{table}
+
+A final acquisition detail concerns timing rather than values. The heart-rate
+tracker withholds its inter-beat intervals while the watch enters its low-power
+state and releases them in bursts that may span a minute or more. No data is
+lost, but a therapist reacting to a patient's state cannot be made to wait a
+minute for it. During a session the application therefore issues a flush
+request to the active trackers every two seconds, converting the bursty
+delivery into a steady one.
+
+\subsection{Transport to the Phone}\label{subsec:wear-transport}
+The watch communicates exclusively with the phone, over the platform's Data
+Layer, and the transport distinguishes two kinds of traffic by their rate.
+The two continuous streams --- photoplethysmography and acceleration, each
+nominally at 25 samples per second --- flow over stream-oriented channels as
+newline-delimited JSON, one packet per line; the low-rate traffic (the
+heart-rate cross-check, state transitions, and sensor errors) is sent as
+individual messages. Serialisation is configured to encode default values
+explicitly, because the quality-status fields carry meaningful defaults and a
+receiver that cannot distinguish ``valid'' from ``absent'' would have to
+guess; a set of unit tests pins the field names of every packet type, since
+the watch and the phone declare their models separately and nothing else
+holds the two declarations in agreement.
+
+Both continuous streams use the same transport for a reason that follows from
+the analysis design. The phone analyses each thirty-second
+photoplethysmography window together with the motion measured over the same
+time span; the correspondence is established by timestamps, but it can only
+be exploited if the motion samples have \emph{arrived} by the time the window
+is analysed. Carrying both streams over channels gives them similar delivery
+latency; motion delivered by a mechanism with different timing behaviour ---
+queued individual messages, for instance --- could reach the phone after the
+window it describes had already been analysed, and the window would then be
+scored as though no motion information existed, precisely during movement.
+
+Each packet carries the envelope of its batch --- the timestamps of its first
+and last samples --- together with parallel per-sample lists. The
+acceleration packet deliberately mirrors the shape of the
+photoplethysmography packet, so that the phone spreads the samples of both
+streams across their reported intervals with a single implementation; the
+alignment between the two streams, on which the whole of the motion-weighting
+scheme rests, is easier to trust when one piece of code produces it than when
+two similar pieces must be kept in agreement.
+
+One property of the platform's channel interface required explicit defence.
+The calls that open a channel and obtain its output stream carry no deadline
+of their own: against a phone that is unreachable, or not listening on the
+requested path, they wait indefinitely. The watch opens channels while
+holding the session transition mutex, so the cost of such a wait would not be
+a failed channel but a wedged state machine --- every subsequent command,
+including the therapist's stop, would queue behind the held mutex with
+nothing recorded anywhere. This failure was observed in practice when the
+phone application was reinstalled mid-session. Channel opening is therefore
+bounded at eight seconds, a figure generous for a healthy Bluetooth pairing
+yet short enough that a stalled session start becomes a logged, reported
+failure within moments (\reqNFR{nfr3}, \reqNFR{nfr5}). Writes to an open
+channel are serialised by a per-channel mutex, since two packets interleaved
+on a line-oriented stream would corrupt both.
+
+\subsection{Unattended Operation}\label{subsec:wear-unattended}
+During a session the watch is worn by the patient and touched by nobody, so
+every mechanism that drives it must function without its screen and without
+its user (\reqFR{fr7}, \reqFR{fr8}). Three platform constraints shaped this
+part of the implementation, and each left a visible mark on the design.
+
+The first concerns the component that receives commands. The phone's
+instructions arrive as messages on a declared path, received by a listener
+service that the operating system creates for the delivery and destroys
+almost immediately after the receiving method returns --- the component is
+built for handlers that finish at once. Starting a session is not such a
+handler: it discovers the phone, connects to the sensor service, and opens a
+channel, each an awaited round trip. A coroutine launched on a scope owned by
+the listener service is cancelled when the service is destroyed, and since
+cancellation is not an error, nothing is logged and no failure state is
+published; in an earlier revision the watch would acknowledge a command and
+then silently do nothing. Commands therefore execute on a coroutine scope
+owned by the application process itself, which no component's destruction can
+cancel.
+
+The second concerns bringing the application forward. Sensors may only be
+started with the application visible, and the foreground service that
+sustains acquisition may only be started by a visible component; yet the
+command to start a session arrives, as often as not, while the watch face is
+asleep. Launching an activity from the background is blocked by modern
+Android --- and blocked \emph{silently}, so that the launch call reports
+nothing and any fallback conditioned on its failure is unreachable. The
+implementation instead attempts the direct launch, and posts a full-screen
+intent notification whenever the activity has not, within its own lifecycle
+callbacks, reported itself visible; the activity cancels the notification on
+arrival by either route. The activity's self-reported visibility is the only
+reliable signal that exists, because the platform provides no way to ask
+after the fact whether a background launch succeeded.
+
+The third constraint is power management. Once the screen sleeps, the
+operating system throttles or kills the process of an ordinary application,
+which would end acquisition minutes into an exposure. Acquisition is
+therefore anchored by a foreground service of the health type, whose
+existence exempts the continuous trackers from that fate; it is started and
+stopped by the activity in response to the state machine (only the
+\textit{Active} state requires it), holds a low-importance persistent
+notification, and re-enters the foreground on restart. Its use requires a
+family of declarations and grants that proved non-obvious: at the targeted
+SDK level the platform requires one runtime permission per sensor family
+rather than the single body-sensors permission of earlier versions ---
+declaring only the latter causes every tracker to fail with a permission
+error --- and the activity-recognition permission must be actually granted,
+not merely declared, before the health-type service may start mid-session.
+One limitation is stated rather than hidden: the background body-sensors
+permission was denied on the test device, so delivery with the screen fully
+off rests on the foreground service and on the screen-on flag of the session
+activity, and an explicit screen-off soak test remains future work.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\textwidth,keepaspectratio]{Figures/wear_start_sequence.png}
+\caption{Sequence of a session start on the watch: command reception, surfacing
+of the activity, foreground promotion, channel opening, and tracker start. The
+bounded waits of Sections~\ref{subsec:wear-acquisition}
+and~\ref{subsec:wear-transport} are marked on the connect and open steps.}
+\label{fig:wear-start-sequence}
+\end{figure}
+
+\subsection{Approaches Implemented and Abandoned}\label{subsec:wear-abandoned}
+Two substantial approaches were implemented on the watch during development
+and later removed; both are preserved in the project's version history, and
+both left lessons that shaped the final design.
+
+The first was an electrocardiogram-based calibration. The watch's electrical
+heart sensor is, on paper, the better source for a baseline: the
+electrocardiogram is the reference standard for beat timing, and its 500\,Hz
+sampling resolves the R peak far more sharply than 25\,Hz
+photoplethysmography resolves the systolic peak. A complete pipeline was
+built around it: a thirty-second capture streamed live over a dedicated
+channel --- at 500\,Hz the capture comprises roughly 15\,000 samples, well
+beyond the payload ceiling of individual messages --- followed by a summary
+message carrying the sample count and effective rate, so that the phone's
+R-peak detector assumed no sampling frequency; skin contact was tracked
+through the sensor's lead-off flag, and the watch held a dedicated
+calibrating state with a countdown display. The approach failed against the
+platform rather than against the signal. On the test device the electrode
+circuit never closes for a third-party application unless the manufacturer's
+own monitoring application is configured on a paired phone of the same brand,
+and yields a flat trace otherwise; beyond that policy, the on-demand
+electrocardiogram runs only in the foreground, for at most thirty seconds,
+requires the patient to hold a finger on the crown throughout --- an
+interaction burden the requirements exclude --- and cannot run concurrently
+with the continuous trackers, forcing a stop-and-restart of the session
+sensors around every calibration. The replacement inverted the roles:
+calibration reuses the session's ordinary photoplethysmography stream, and
+the entire calibration procedure --- capture, windowing, validation ---
+became the phone's concern (Section on calibration\footnote{Cross-reference
+the calibration section once numbered.}). The watch needed no calibration
+mode at all, and two states disappeared from its machine. The episode
+supports an architectural claim made earlier: because the analysis consumes
+intervals through a stable boundary, exchanging the calibration source
+changed the phone's calibration logic and deleted watch code, but altered no
+interface of the analysis pipeline.
+
+The second abandonment was of the manufacturer's processed heart-rate values
+as an input to analysis. As established in Chapter~\ref{chap:analysis}, the
+processed tracker delivers a rate and intervals already filtered by an
+uninspectable algorithm, at one value per second, with no access to the
+underlying signal quality. The final system acquires the raw
+photoplethysmography instead and performs its own beat detection on the
+phone; the processed heart rate is still captured, but solely as an
+independent cross-check displayed beside the derived values, and it feeds no
+metric. Retaining it in that restricted role costs one low-rate message per
+second and provides a continuous plausibility reference produced by an
+algorithm entirely independent of the one under evaluation.
+
+\subsection{Verification Hooks}
+Because the domain layer depends only on the three declared interfaces, the
+session state machine is testable without a watch, a phone, or the
+manufacturer's service (\reqNFR{nfr15}): recording test doubles stand in for
+the sensors, the transport, and the service controller, and the unit tests
+drive the machine through its transitions under virtual time, asserting among
+other things that an unreachable phone produces an error state rather than a
+hang, that a motion failure leaves a session running, and that the wire names
+reported to the phone remain stable. A further group of tests pins the JSON
+field names of every packet against the phone's parser, and a debug-only
+broadcast receiver --- compiled exclusively into debug builds, so that the
+release application exposes no command surface beyond the phone's message
+path --- allows the development bridge to stand in for the phone and to
+trigger the gravity measurement of
+Section~\ref{subsec:wear-acquisition}. The testing methodology itself, and
+the results obtained with these instruments, are presented in
+Chapter~\ref{chap:testing}\footnote{Adjust to the label of the Testing and
+Validation chapter.}.

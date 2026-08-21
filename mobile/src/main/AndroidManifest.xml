@@ -64,10 +64,6 @@
                      capture Google's own internal wear messages. -->
                 <data
                     android:host="*"
-                    android:pathPrefix="/calibration"
-                    android:scheme="wear" />
-                <data
-                    android:host="*"
                     android:pathPrefix="/hr"
                     android:scheme="wear" />
                 <data
@@ -88,10 +84,6 @@
                 <data
                     android:host="*"
                     android:pathPrefix="/ppg"
-                    android:scheme="wear" />
-                <data
-                    android:host="*"
-                    android:pathPrefix="/ecg"
                     android:scheme="wear" />
                 <!--
                     Every channel path must be declared here as well as opened by the watch.

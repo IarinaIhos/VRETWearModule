@@ -339,7 +339,7 @@ async function releaseWatch(
   stageNow: () => Stage
 ): Promise<boolean> {
   try {
-    await deps().commands.issue(sessionId, 'STOP', therapistId)
+    await deps().phoneCommands.issue(sessionId, 'STOP', therapistId)
   } catch {
     return false
   }

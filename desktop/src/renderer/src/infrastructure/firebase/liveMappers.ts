@@ -11,6 +11,7 @@ import {
 } from '@domain/biometrics'
 import { EMPTY_LIVE_SNAPSHOT, type LiveSnapshot } from '@domain/live'
 import { SESSION_STATUSES, type SessionStatus } from '@domain/session'
+import { VR_APP_STATES, type VrAppState, type VrLiveState } from '@domain/vr'
 
 /**
  * Translation for the Realtime Database's live shapes.
@@ -124,6 +125,23 @@ function toLiveAlert(value: unknown): Alert | null {
   }
 }
 
+/** Unity's self-report under `live/{sessionId}/vr`. Absent until a headset attaches. */
+function toVrState(value: unknown): VrLiveState | null {
+  const data = asRecord(value)
+  if (data === null) return null
+
+  return {
+    appState: oneOf<VrAppState>(VR_APP_STATES, data['appState'], 'idle'),
+    currentFloor: num(data['currentFloor']),
+    inElevator: bool(data['inElevator']),
+    lastSeenAtMs: num(data['lastSeenAt']),
+    // -1 is Unity's own vocabulary for "this device does not report battery".
+    batteryPercent: num(data['batteryPercent'], -1),
+    // Absent on builds predating video, where nothing was streaming by definition.
+    videoStreaming: bool(data['videoStreaming'])
+  }
+}
+
 export function toLiveSnapshot(value: unknown): LiveSnapshot {
   const data = asRecord(value)
   // The node is removed when a session stops, so absence is a normal state, not a failure.
@@ -140,6 +158,7 @@ export function toLiveSnapshot(value: unknown): LiveSnapshot {
       typeof data['calibrationSecondsRemaining'] === 'number'
         ? data['calibrationSecondsRemaining']
         : null,
-    updatedAtMs: typeof data['updatedAt'] === 'number' ? data['updatedAt'] : null
+    updatedAtMs: typeof data['updatedAt'] === 'number' ? data['updatedAt'] : null,
+    vr: toVrState(data['vr'])
   }
 }

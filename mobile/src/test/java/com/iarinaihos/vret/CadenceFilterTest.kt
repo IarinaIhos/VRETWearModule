@@ -116,6 +116,20 @@ class CadenceFilterTest {
     }
 
     @Test
+    fun `step artefact is caught when the wrist reports the stride rate`() {
+        // On hardware a casual walk reads as ~0.78 Hz - the arm swings once per two steps, so
+        // the accelerometer fundamental is the stride. Step artefact then sits at *half* that
+        // period: 500/0.78 = 641 ms. A filter checking only 1/f and 2/f is blind to it.
+        val series = RrSeries.contiguous(listOf(900, 910, 641, 895, 638, 905, 900))
+
+        val result = CadenceFilter.apply(series, cadenceHz = 0.78)
+
+        assertFalse(result.ambiguous)
+        assertEquals(2, result.rejected)
+        assertTrue(result.series.intervals.none { it in 600..690 })
+    }
+
+    @Test
     fun `no cadence means no change`() {
         val series = RrSeries.contiguous(listOf(900, 500, 910))
         val result = CadenceFilter.apply(series, cadenceHz = 0.0)

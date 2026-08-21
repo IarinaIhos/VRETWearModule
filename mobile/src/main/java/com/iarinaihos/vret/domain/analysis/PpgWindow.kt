@@ -2,15 +2,8 @@ package com.iarinaihos.vret.domain.analysis
 
 import kotlin.math.roundToInt
 
-/**
- * A rolling window of PPG samples, which is the unit HRV is actually defined over.
- *
- * The previous implementation computed RMSSD from whatever peaks fell inside a single packet -
- * a few tens of milliseconds - which cannot express beat-to-beat variability at all. HRV needs
- * tens of beats, so samples are accumulated here and analysed periodically.
- *
- * Not thread safe; callers hold it behind a single collector.
- */
+/** A rolling window of PPG samples. Samples are accumulated here
+ * and analysed periodically. Not thread safe; callers hold it behind a lock*/
 class PpgWindow(private val windowMs: Long = DEFAULT_WINDOW_MS) {
 
     private val values = ArrayDeque<Int>()
@@ -28,11 +21,8 @@ class PpgWindow(private val windowMs: Long = DEFAULT_WINDOW_MS) {
         timestamps.clear()
     }
 
-    /**
-     * Adds one packet's samples, spreading them evenly across the interval the watch reported
-     * for that batch. Real timestamps matter: assuming a fixed rate silently distorts every
-     * interval whenever the sensor drops or delays a batch.
-     */
+    /** Adds one packet's samples, spread evenly across the interval the watch reported for the
+     * batch; assuming a fixed rate would distort the intervals whenever a batch is delayed*/
     fun add(
         green: List<Int>,
         greenStatus: List<Int>,
@@ -61,10 +51,8 @@ class PpgWindow(private val windowMs: Long = DEFAULT_WINDOW_MS) {
         }
     }
 
-    /**
-     * Sampling rate implied by the samples actually received, rather than the nominal rate.
-     * Returns 0 when the window is too short to infer one.
-     */
+    /** Sampling rate implied by the samples actually received, not the nominal rate.
+     * Returns 0 when the window is too short to infer one*/
     fun effectiveSamplingHz(): Int {
         if (values.size < 2 || spanMs <= 0L) return 0
         return ((values.size - 1) * 1000.0 / spanMs).roundToInt()
@@ -85,16 +73,11 @@ class PpgWindow(private val windowMs: Long = DEFAULT_WINDOW_MS) {
         val startMs: Long,
         val endMs: Long
     ) {
-        /** Enough signal, sampled plausibly, to be worth analysing. */
         val isAnalysable: Boolean
             get() = samplingHz > 0 && green.size > samplingHz && endMs > startMs
     }
 
     companion object {
-        /**
-         * Thirty seconds: long enough for RMSSD to be stable over enough beats, short enough
-         * that the therapist sees a genuine change rather than a smeared average.
-         */
         const val DEFAULT_WINDOW_MS = 30_000L
         private const val STATUS_UNKNOWN = -1
     }

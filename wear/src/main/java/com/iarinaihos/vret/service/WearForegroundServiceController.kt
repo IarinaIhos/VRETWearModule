@@ -14,10 +14,7 @@ class WearForegroundServiceController(
         try {
             context.startForegroundService(intent)
         } catch (e: Exception) {
-            // Expected when a command arrives while the app is backgrounded: Android forbids
-            // a background component from starting a foreground service. MainActivity starts
-            // it instead once it becomes visible, so this is a best-effort attempt rather
-            // than the mechanism relied upon.
+            // A background component may not start a foreground service, so MainActivity starts it once visible
             Log.d(TAG, "Deferring foreground service start to the activity: ${e.message}")
         }
     }

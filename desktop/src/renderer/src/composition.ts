@@ -1,23 +1,27 @@
 import type {
   AuthGateway,
-  CommandChannel,
   LiveChannel,
   NotesRepository,
   PatientRepository,
+  PhoneCommandChannel,
   PresenceMonitor,
   SessionIndexWriter,
-  SessionRepository
+  SessionRepository,
+  VrCommandChannel,
+  VrGateway
 } from '@application/ports'
 import { FirebaseAuthGateway } from '@infrastructure/firebase/FirebaseAuthGateway'
 import { FirestorePatientRepository } from '@infrastructure/firebase/FirestorePatientRepository'
 import { FirestoreSessionRepository } from '@infrastructure/firebase/FirestoreSessionRepository'
 import {
-  RtdbCommandChannel,
-  RtdbSessionIndexWriter
+  RtdbPhoneCommandChannel,
+  RtdbSessionIndexWriter,
+  RtdbVrCommandChannel
 } from '@infrastructure/firebase/RtdbCommandChannel'
 import { RtdbLiveChannel } from '@infrastructure/firebase/RtdbLiveChannel'
 import { FirestoreNotesRepository } from '@infrastructure/firebase/FirestoreNotesRepository'
 import { RtdbPresenceMonitor } from '@infrastructure/firebase/RtdbPresenceMonitor'
+import { RtdbVrGateway } from '@infrastructure/firebase/RtdbVrGateway'
 
 /**
  * The composition root: the single place adapters are bound to ports.
@@ -31,10 +35,12 @@ export interface Dependencies {
   readonly patients: PatientRepository
   readonly sessions: SessionRepository
   readonly live: LiveChannel
-  readonly commands: CommandChannel
+  readonly phoneCommands: PhoneCommandChannel
+  readonly vrCommands: VrCommandChannel
   readonly presence: PresenceMonitor
   readonly notes: NotesRepository
   readonly sessionIndex: SessionIndexWriter
+  readonly vr: VrGateway
 }
 
 let dependencies: Dependencies | null = null
@@ -45,10 +51,12 @@ export function deps(): Dependencies {
     patients: new FirestorePatientRepository(),
     sessions: new FirestoreSessionRepository(),
     live: new RtdbLiveChannel(),
-    commands: new RtdbCommandChannel(),
+    phoneCommands: new RtdbPhoneCommandChannel(),
+    vrCommands: new RtdbVrCommandChannel(),
     presence: new RtdbPresenceMonitor(),
     notes: new FirestoreNotesRepository(),
-    sessionIndex: new RtdbSessionIndexWriter()
+    sessionIndex: new RtdbSessionIndexWriter(),
+    vr: new RtdbVrGateway()
   }
   return dependencies
 }

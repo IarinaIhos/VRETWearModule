@@ -10,15 +10,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-/**
- * Lets adb stand in for the phone, so the session flow can be driven on a single emulator:
- *
- *   adb shell am broadcast -n com.iarinaihos.vret/com.iarinaihos.vret.debug.DebugCommandReceiver \
- *       -a com.iarinaihos.vret.DEBUG_CMD --es cmd CALIBRATE
- *
- * Lives in the debug source set, so neither this class nor its manifest registration exists
- * in a release build.
- */
+// Lets adb stand in for the phone on an emulator:
+//   adb shell am broadcast -n com.iarinaihos.vret/com.iarinaihos.vret.debug.DebugCommandReceiver \
+//       -a com.iarinaihos.vret.DEBUG_CMD --es cmd START
+// Debug source set only; absent from release builds.
 class DebugCommandReceiver : BroadcastReceiver() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -35,17 +30,13 @@ class DebugCommandReceiver : BroadcastReceiver() {
         val sensors = WearAppContainer.getSensorDataSource(context)
         scope.launch {
             when (command) {
-                "CALIBRATE" -> repository.beginCalibration()
                 "START" -> repository.startSession()
                 "PAUSE" -> repository.pauseSession()
                 "RESUME" -> repository.resumeSession()
                 "STOP" -> repository.stopSession()
 
-                /*
-                 * Accelerometer only, so the gravity reference can be measured without a
-                 * calibration profile, a paired phone or a session. Reports its summary after a
-                 * few seconds and then goes quiet; re-issue it to measure another orientation.
-                 */
+                // Accelerometer alone, so the gravity reference can be measured without a
+                // paired phone or a session. Re-issue to measure another orientation.
                 "ACCEL" -> {
                     sensors.connect()
                     sensors.startAccel()

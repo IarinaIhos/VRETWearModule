@@ -2,9 +2,10 @@ import { create } from 'zustand'
 
 import type { Alert, BiometricSample } from '@domain/biometrics'
 import type { DevicePresence } from '@domain/clinic'
-import type { Command, CommandType } from '@domain/command'
+import type { PhoneCommand, PhoneCommandType } from '@domain/command'
 import { appendToTrend, EMPTY_LIVE_SNAPSHOT, type LiveSnapshot } from '@domain/live'
 import type { Session } from '@domain/session'
+import type { VrCommand, VrCommandRequest } from '@domain/vr'
 import type { Unsubscribe } from '@application/ports'
 import { deps } from '../../composition'
 
@@ -38,9 +39,17 @@ interface LiveState {
    */
   readonly alerts: readonly Alert[]
   readonly connectedAtMs: number | null
-  readonly commands: readonly Command[]
+  /**
+   * Each device's commands arrive on their own feed. Keeping them apart here is what lets the
+   * phone's controls and the headset's panel each report their own device without filtering
+   * the other's traffic out of a shared list.
+   */
+  readonly phoneCommands: readonly PhoneCommand[]
+  readonly vrCommands: readonly VrCommand[]
   readonly presence: DevicePresence | null
   readonly commandError: string | null
+  /** The headset's own error surface — reported in its panel, not the session banner. */
+  readonly vrCommandError: string | null
 
   /**
    * Presence is watched for the whole signed-in session, not only while a live view is open:
@@ -58,17 +67,13 @@ interface LiveState {
    * unsubscribes it.
    */
   readonly reset: () => void
-  /**
-   * Any command type, phone or VR.
-   *
-   * The channel stamps the right `target` from the type itself, so the console never has to
-   * decide which device a command is for — and cannot address one to the wrong consumer.
-   */
-  readonly send: (type: CommandType, therapistId: string) => Promise<void>
+  readonly sendPhone: (type: PhoneCommandType, therapistId: string) => Promise<void>
+  readonly sendVr: (request: VrCommandRequest, therapistId: string) => Promise<void>
 }
 
 let liveSubscription: Unsubscribe | null = null
-let commandSubscription: Unsubscribe | null = null
+let phoneCommandSubscription: Unsubscribe | null = null
+let vrCommandSubscription: Unsubscribe | null = null
 let presenceSubscription: Unsubscribe | null = null
 let sessionSubscription: Unsubscribe | null = null
 
@@ -79,9 +84,11 @@ export const useLiveStore = create<LiveState>((set, get) => ({
   trend: [],
   alerts: [],
   connectedAtMs: null,
-  commands: [],
+  phoneCommands: [],
+  vrCommands: [],
   presence: null,
   commandError: null,
+  vrCommandError: null,
 
   watchPresence: (therapistId) => {
     presenceSubscription?.()
@@ -102,8 +109,10 @@ export const useLiveStore = create<LiveState>((set, get) => ({
       // would be a fabrication.
       trend: [],
       alerts: [],
-      commands: [],
+      phoneCommands: [],
+      vrCommands: [],
       commandError: null,
+      vrCommandError: null,
       connectedAtMs: Date.now()
     })
 
@@ -120,7 +129,12 @@ export const useLiveStore = create<LiveState>((set, get) => ({
       }))
     })
 
-    commandSubscription = deps().commands.observe(sessionId, (commands) => set({ commands }))
+    phoneCommandSubscription = deps().phoneCommands.observe(sessionId, (phoneCommands) =>
+      set({ phoneCommands })
+    )
+    vrCommandSubscription = deps().vrCommands.observe(sessionId, (vrCommands) =>
+      set({ vrCommands })
+    )
     sessionSubscription = deps().sessions.observe(sessionId, (session) => set({ session }))
   },
 
@@ -132,8 +146,10 @@ export const useLiveStore = create<LiveState>((set, get) => ({
       snapshot: EMPTY_LIVE_SNAPSHOT,
       trend: [],
       alerts: [],
-      commands: [],
+      phoneCommands: [],
+      vrCommands: [],
       commandError: null,
+      vrCommandError: null,
       connectedAtMs: null
     })
   },
@@ -148,9 +164,11 @@ export const useLiveStore = create<LiveState>((set, get) => ({
       snapshot: EMPTY_LIVE_SNAPSHOT,
       trend: [],
       alerts: [],
-      commands: [],
+      phoneCommands: [],
+      vrCommands: [],
       presence: null,
       commandError: null,
+      vrCommandError: null,
       connectedAtMs: null
     })
   },
@@ -161,16 +179,30 @@ export const useLiveStore = create<LiveState>((set, get) => ({
    * the button until "done" would mean deciding what done means, which for a calibration is
    * half a minute away.
    */
-  send: async (type, therapistId) => {
+  sendPhone: async (type, therapistId) => {
     const sessionId = get().sessionId
     if (sessionId === null) return
 
     set({ commandError: null })
     try {
-      await deps().commands.issue(sessionId, type, therapistId)
+      await deps().phoneCommands.issue(sessionId, type, therapistId)
     } catch (error) {
       set({
         commandError: error instanceof Error ? error.message : 'Could not send the command.'
+      })
+    }
+  },
+
+  sendVr: async (request, therapistId) => {
+    const sessionId = get().sessionId
+    if (sessionId === null) return
+
+    set({ vrCommandError: null })
+    try {
+      await deps().vrCommands.issue(sessionId, request, therapistId)
+    } catch (error) {
+      set({
+        vrCommandError: error instanceof Error ? error.message : 'Could not send the command.'
       })
     }
   }
@@ -188,9 +220,11 @@ function accumulate(existing: readonly Alert[], latest: Alert | null): readonly 
 /** Presence deliberately survives this — it belongs to the signed-in therapist, not a session. */
 function unsubscribeSession(): void {
   liveSubscription?.()
-  commandSubscription?.()
+  phoneCommandSubscription?.()
+  vrCommandSubscription?.()
   sessionSubscription?.()
   liveSubscription = null
-  commandSubscription = null
+  phoneCommandSubscription = null
+  vrCommandSubscription = null
   sessionSubscription = null
 }

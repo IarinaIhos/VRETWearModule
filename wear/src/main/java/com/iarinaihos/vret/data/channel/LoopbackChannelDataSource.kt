@@ -2,21 +2,13 @@ package com.iarinaihos.vret.data.channel
 
 import android.util.Log
 import com.iarinaihos.vret.data.sensor.AccelPacket
-import com.iarinaihos.vret.data.sensor.EcgPacket
 import com.iarinaihos.vret.data.sensor.HrPacket
 import com.iarinaihos.vret.data.sensor.PpgPacket
-import com.iarinaihos.vret.domain.model.CalibrationSummary
 
-/**
- * Pretends a phone is connected and logs what would have been transmitted, so the whole
- * watch flow can be exercised on a single emulator without pairing a phone emulator
- * (which needs the Wear OS companion app and a Google account).
- *
- * Selected only when the build was assembled with `-PfakeSensors=true`.
- */
+/** Logs what would have been transmitted, so the watch flow can run on a single emulator
+ * without a paired phone. Selected by the loopbackChannel build flag*/
 class LoopbackChannelDataSource : ChannelDataSource {
 
-    private var ecgCount = 0
     private var ppgCount = 0
     private var hrCount = 0
     private var accelCount = 0
@@ -30,7 +22,6 @@ class LoopbackChannelDataSource : ChannelDataSource {
 
     override suspend fun sendPpgPacket(packet: PpgPacket) {
         ppgCount++
-        // PPG arrives many times a second; sampling the log keeps logcat readable.
         if (ppgCount % LOG_EVERY == 0) {
             Log.i(
                 TAG,
@@ -65,36 +56,9 @@ class LoopbackChannelDataSource : ChannelDataSource {
         Log.i(TAG, "LOOPBACK closed motion channel after $accelCount packets")
     }
 
-    override suspend fun openEcgChannel(phoneNodeId: String) {
-        ecgCount = 0
-        Log.i(TAG, "LOOPBACK opened ECG channel")
-    }
-
-    override suspend fun sendEcgPacket(packet: EcgPacket) {
-        ecgCount++
-        if (ecgCount % LOG_EVERY == 0) {
-            Log.i(
-                TAG,
-                "LOOPBACK ecg #$ecgCount samples=${packet.ecgMv.size} " +
-                    "contact=${packet.hasContact} mv[0]=${packet.ecgMv.firstOrNull()}"
-            )
-        }
-    }
-
-    override suspend fun closeEcgChannel() {
-        Log.i(TAG, "LOOPBACK closed ECG channel after $ecgCount packets")
-    }
-
     override suspend fun sendHrPacket(phoneNodeId: String, packet: HrPacket) {
         hrCount++
         Log.i(TAG, "LOOPBACK hr #$hrCount bpm=${packet.hr} ibi=${packet.ibiList}")
-    }
-
-    override suspend fun sendCalibrationSummary(
-        phoneNodeId: String,
-        summary: CalibrationSummary
-    ) {
-        Log.i(TAG, "LOOPBACK calibration summary: $summary")
     }
 
     override suspend fun sendSessionState(phoneNodeId: String, state: String) {

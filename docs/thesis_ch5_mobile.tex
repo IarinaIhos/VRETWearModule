@@ -1,0 +1,481 @@
+% =====================================================================
+% Chapter 5 -- The Phone Application
+% Insert after the section "The Watch Application" (sec:watchimpl).
+% Defines \label{sec:phoneimpl} and \label{sec:calibration} (the wear
+% section forward-references sec:calibration). Subsection order: structure,
+% watch communication, calibration (establishes the reference first), then
+% the pipeline (windows/detection, artifacts, weighting, estimation), then
+% the relay concerns (unattended operation, persistence, verification).
+% Figures to prepare (placeholders below):
+%   phone_architecture.png - layers + coordinator fan-out
+%   analysis_pipeline.png  - one full analysis pass: detection stages,
+%                            artefact filters, weighting, fusion, alerts
+% =====================================================================
+
+\section{The Phone Application}\label{sec:phoneimpl}
+The phone application is the computational centre of the system: it receives the
+raw streams from the watch, executes the whole of the signal-processing pipeline
+of Chapter~\ref{chap:analysis}, and is the only component that writes
+physiological data anywhere in the system. It runs unattended --- during a
+session the device is carried by the patient and touched by nobody --- so every
+mechanism in it is driven by observed state and received commands rather than by
+its user interface (\reqFR{fr7}, \reqFR{fr8}).
+
+\subsection{Internal Structure}
+The application follows the same layered arrangement as the watch, at a larger
+scale. The \textit{domain} layer holds the analysis package ---
+\texttt{PpgWindow}, \texttt{MotionWindow}, \texttt{PpgBeatDetector},
+\texttt{Biquad}, \texttt{MalikFilter}, \texttt{CadenceFilter},
+\texttt{RrSeries}, \texttt{HrvMetrics}, \texttt{MotionConfidence},
+\texttt{MotionConfig}, \texttt{AnxietyEstimator}, \texttt{AlertEvaluator} and
+\texttt{SessionSummaryBuilder}, all pure Kotlin with no Android dependency,
+covered by 103 unit tests (\reqNFR{nfr15}) --- and two repositories: \texttt{SessionRepositoryImpl}, the
+stateful service that owns the session phase machine, the signal windows, and
+the one-second analysis loop; and \texttt{CalibrationRepositoryImpl}, which
+derives and holds the patient's baseline. The \textit{data} layer contains the
+transports towards the watch (\texttt{MobileChannelDataSourceImpl},
+\texttt{MessageDataSourceImpl}), the Firebase adapters, and the phone-side
+mirrors of the watch's packets (\texttt{WatchJson}), which parse defensively:
+unknown fields are ignored, and a malformed line costs one packet rather than a
+stream. The \textit{presentation} layer --- three Compose screens with their
+view models --- is an optional observer: it renders the same repository flows
+that the headless services consume, and a session proceeds identically with the
+screen off. The interface predates the console --- sessions were driven from
+the phone before the desktop application existed --- and remains functional,
+but in the deployed workflow it serves only setup and diagnosis: sign-in,
+pairing checks, and on-device inspection. Every clinical action originates at
+the console.
+
+A process-wide composition root, \texttt{AppContainer}, constructs each
+component once, thread-safely, and binds the implementations to the interfaces.
+It also owns \texttt{channelScope}, the process-lifetime coroutine scope on
+which channel readers run: a reader drains its channel for the whole session,
+while the listener service that received the channel is destroyed moments after
+its callback returns --- the same platform constraint documented for the watch
+in Section~\ref{subsec:wear-unattended}, met with the same remedy. A build
+flag substitutes \texttt{SimulatedWatch} for the real transport
+(Section~\ref{subsec:phone-verification}).
+
+Two phase machines coexist deliberately. \texttt{sessionPhase} is the phone's
+own state (\textit{idle}, \textit{calibrating}, \textit{ready},
+\textit{active}, \textit{paused}, \textit{stopped}, \textit{error});
+\texttt{watchState} is whatever the watch last reported of itself. They are
+published separately because their divergence is diagnostic information: a
+phone that believes a session is active while the watch reports idle is a
+failure a single merged state could not express.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.9\textwidth,keepaspectratio]{Figures/phone_architecture.png}
+\caption{Structure of the phone application. The repository flows are consumed
+by both the user interface and the headless synchronisation coordinator; the
+grey elements are the Firebase adapters of
+Section~\ref{subsec:phone-persistence}.}
+\label{fig:phone-architecture}
+\end{figure}
+
+\subsection{Communication with the Watch}\label{subsec:phone-watch}
+Two listener services declared in the manifest receive everything the watch
+sends: \texttt{WatchChannelListenerService} for the streamed channels
+(\texttt{/ppg}, \texttt{/accel}), which hands each opened channel to a reader
+on \texttt{channelScope}, and \texttt{WatchMessageListenerService} for the
+low-rate messages (\texttt{/hr}, \texttt{/state}, \texttt{/sensor\_error}),
+which routes each path into the corresponding flow of
+\texttt{MessageDataSourceImpl}. Every path must be declared as a manifest
+\texttt{pathPrefix}; an undeclared path is not refused but simply never
+delivered, with no error on either side --- a platform property that cost
+debugging time and is stated here as an implementation finding.
+
+The watch is located through the capability it advertises, and the discovery
+deliberately logs every candidate node rather than only the chosen one: more
+than one node can advertise the capability (a second watch, or a stale
+registration), and a command sent to the wrong node reports success. For the
+same reason each sent command logs its destination node
+(\reqNFR{nfr3}).
+
+Inbound packets cross into the domain only through the \texttt{WatchJson}
+boundary. The watch's own heart-rate values arrive here too, but feed no
+metric: they are displayed beside the derived values as an independent
+cross-check, produced by the manufacturer's algorithm from the same sensor
+(Section~\ref{subsec:wear-abandoned}).
+
+\subsection{The Calibration Subsystem}\label{sec:calibration}
+Calibration establishes the per-patient reference that everything in the
+following subsections consumes (\reqFR{fr4}--\reqFR{fr6}). It reuses the
+session's ordinary acquisition path: the phone commands the watch to start
+streaming, collects 120 seconds of PPG and motion, commands it to stop, and
+analyses the capture --- the watch has no calibration mode. The effective
+sampling rate is derived from the capture's real time span, and the motion
+samples yield the patient's mean still level and the 95th percentile of
+motion, which replaces the default still-wrist floor of 0.02\,g with the
+patient's own.
+
+\texttt{CalibrationRepositoryImpl} computes the baseline --- stored as a
+\texttt{CalibrationProfile}, with the motion figures in a separate
+\texttt{MotionCalibration} --- as the \emph{median over sliding thirty-second
+windows} (stride 2\,s, about 45 windows per capture), for two reasons that the
+first implementation demonstrated by failing. A single block over the whole
+capture is a different estimator from the session's own thirty-second windows
+--- SDNN especially grows with window length, so a 120-second figure
+systematically exceeds the values it is later compared against. And a block
+has no robustness: one corrupted stretch poisons the whole figure. Measured on
+the same subject fifteen minutes apart, the single-block estimator produced
+resting RMSSD baselines of 69.6 and 147.2\,ms --- a 111\,\% disagreement that
+would have shifted every alert threshold --- while three same-day windowed
+calibrations produced 42.2, 47.2 and 51.1\,ms, within about $\pm$10\,\% of
+each other. Each candidate window must additionally pass the same quality
+weighting a live window is subjected to
+(Section~\ref{subsec:phone-weighting}), at a weight of at least 0.5 and with
+at least twelve usable windows, so the median is taken over windows the
+session itself would trust.
+
+A computed baseline is stored only if it is physiologically plausible: resting
+heart rate within 35--120\,bpm and RMSSD and SDNN at most 200\,ms. The
+movement phase --- optional, therapist-guided, for scenarios in which the
+patient will not remain seated --- is validated against separate bounds
+(40--150\,bpm, 250\,ms), because the resting gate encodes a seated assumption
+that would silently reject a healthy walking baseline. The two phases fail
+asymmetrically by design: a failed resting capture is an error, while a failed
+movement capture leaves the resting baseline untouched and merely reports the
+rejection --- a valid reference must never be hidden behind a failed optional
+extension (\reqNFR{nfr4}).
+
+A successful calibration finally derives the session's motion bands from the
+patient's own data: the still-wrist floor from Phase A's 95th percentile, the
+HRV band's low edge at three times that floor (clamped to 0.02--0.05\,g), the
+HR band anchored at 1.4 times Phase B's measured walking level (clamped to
+0.25--0.60\,g), and the HRV ceiling left at the detector's measured limit
+(Table~\ref{tab:staircase}). Phase B also yields the relative RMSSD difference
+between the moving and resting baselines (+40\,\% and +123\,\% in the two
+measured runs) --- recorded as a reporting value only, since at gentle
+movement it is dominated by residual measurement inflation rather than
+physiology, and it cancels in use because baseline and live readings carry the
+same instrument response at the same activity level.
+
+\subsection{Signal Windows and Beat Detection}\label{subsec:phone-detection}
+HRV is defined over tens of beats, not over a packet, so arriving samples are
+accumulated into rolling windows. \texttt{PpgWindow} spreads each packet's
+samples evenly across the time envelope the watch reported for the batch and
+trims itself to thirty seconds of signal; the sampling rate it reports is the
+effective rate implied by the received samples, never the nominal 25\,Hz
+(\reqNFR{nfr16}). \texttt{MotionWindow} mirrors it exactly --- same envelope,
+same spreading --- converting each accelerometer sample to
+$|\,\lVert(x,y,z)\rVert / g_{\mathrm{ref}} - 1\,|$ at ingestion, so everything
+downstream works in g. Its buffer is deliberately longer (45\,s) than the PPG
+window it serves, and it is scored over the PPG snapshot's own time span rather
+than over ``the most recent thirty seconds'': the two streams are batched and
+delivered independently, and only the timestamps make them comparable. A span
+not covered by enough motion samples scores \emph{null}, which every consumer
+treats as ``unknown'', never as ``still''.
+
+Once per second the repository's \texttt{analyseWindow} pass takes both
+windows under a single lock --- so the motion score, produced by
+\texttt{MotionWindow.scoreOver}, describes exactly the span the PPG snapshot
+covers --- skips the pass when no new packet has arrived (re-analysing an
+unchanged window would store duplicate samples and inflate the report's
+coverage figures), and runs beat detection.
+
+\texttt{PpgBeatDetector} proceeds in fixed stages. Samples the sensor flagged
+as unusable are masked, and a window under 60\,\% usable is rejected whole.
+The DC offset (over $10^6$ counts) is subtracted, and the signal is band-passed
+to 0.5--4\,Hz --- the plausible heart-rate range --- by a second-order IIR
+filter (\texttt{Biquad}) whose coefficients follow the Audio EQ
+Cookbook~\cite{bristowjohnson_cookbook}, applied forwards and backwards
+(\texttt{filtfilt}) to cancel its phase shift, so detected peaks keep the timing of the beats that
+produced them. This one filtering step removes both the drift and the dicrotic
+notch, which would otherwise be counted as a second beat. Peaks are then picked
+as local maxima above an adaptive threshold (35\,\% of the 90th percentile of
+the filtered window, so neither a residual spike nor a quiet signal defeats
+it), with a 300\,ms refractory period in which a taller candidate replaces the
+previous peak rather than joining it.
+
+The final stage is what makes the method viable at all at this sampling rate.
+At 25\,Hz, samples lie 40\,ms apart; peak positions restricted to sample
+indices would quantise every beat-to-beat difference to multiples of 40\,ms,
+and since RMSSD squares those differences, the quantisation noise would swamp
+a genuine resting variability of roughly 20\,ms. The detector therefore fits a
+parabola through each detected peak and its two neighbours and takes the
+vertex as the peak position, in fractional samples; intervals are measured
+between these refined positions, recovering timing resolution far finer than
+the sampling interval. Without this step, RMSSD from 25\,Hz photoplethysmography
+is not a measurement.
+
+\subsection{Artifact Handling}\label{subsec:phone-artifacts}
+The recovered intervals pass through three successive defences, each aimed at
+a corruption the previous one cannot see.
+
+\textbf{Absolute bounds} (\texttt{BeatPlausibility}). Intervals outside
+300--2000\,ms (200 and 30\,bpm) are discarded: no heart produces them.
+
+\textbf{The local-median rule} (\texttt{MalikFilter}). The corruption that
+dominates real recordings
+is relative, not absolute: at a resting interval of 920\,ms, a missed beat
+yields roughly 1840\,ms and a spuriously detected one roughly 460\,ms --- both
+comfortably inside the absolute bounds, and either one inflates the window's
+RMSSD several-fold, since the measure squares successive differences. That
+isolated outliers, rather than systematic alternation, are the dominant
+corruption was established from the recordings themselves: in corrupt windows
+the RMSSD/SDNN ratio clustered at 1.44--1.55, close to the $\sqrt{2} \approx
+1.41$ a single outlier predicts and far from the $\approx 2$ that uniform
+alternation would produce. Following Malik~\cite{malik1989heart}, an interval
+deviating by more than 20\,\% from the median of its four nearest neighbours is
+rejected. Two implementation details matter. The comparison is against the
+median, never the mean, which the outlier under test would drag towards
+itself; and the neighbourhood keeps a constant \emph{size}, gathered by walking
+outward from the tested interval --- a fixed symmetric span collapses at the
+ends of a window, where a single adjacent artefact would constitute half the
+sample the reference is drawn from.
+
+\textbf{Rejection, never interpolation.} A rejected interval is dropped, and
+the series is split at the removal. Interpolating a replacement --- the
+conventional alternative --- would be circular here: RMSSD and pNN50 are built
+from successive differences, so a synthesised interval manufactures the very
+quantity being measured. The split is preserved by the \texttt{RrSeries}
+structure, and the successive-difference measures are computed within segments
+only: the two intervals that close over a removal were never adjacent, and the
+difference between them describes the removal, not the rhythm
+(\reqNFR{nfr8}).
+
+\textbf{Cadence rejection} (\texttt{CadenceFilter}). Step-frequency artefact
+is invisible to all of the above: the walking cadence lies inside the PPG
+band-pass, and the intervals a step-locked artefact produces agree with each
+other, which defeats the local-median rule. The accelerometer supplies what
+the optical signal cannot: when the movement carries a dominant rhythm,
+\texttt{MotionSpectrum} finds its frequency by normalised autocorrelation over
+the motion window, taking the smallest strong
+local peak rather than the global maximum, which for a periodic signal
+routinely lies at a subharmonic. The measured wrist fundamental is the
+\emph{stride}, not the step --- the arm swings once per two steps, and a casual
+walk read 0.78\,Hz on hardware --- so intervals are tested against the step,
+stride, and double-stride periods, with an 8\,\% tolerance. Matching intervals
+are removed from the heart-rate path only. One guard is essential: when at
+least half of a window's intervals match the cadence, \emph{nothing} is
+rejected and the window is flagged ambiguous --- at a brisk walk the heart
+genuinely beats near the step rate, and deleting the majority of a rhythm
+because it resembles walking would manufacture bradycardia. HRV is never
+touched by this filter: at cadence-relevant motion its weight is already zero,
+and beat timing cannot be repaired by deletion.
+
+\subsection{Confidence Weighting}\label{subsec:phone-weighting}
+What cannot be filtered is weighted. \texttt{MotionConfidence} computes, for
+every window, a \texttt{MotionWeights} pair in $[0,1]$ --- $w_{hr}$ for the
+rate and $w_{hrv}$ for the beat-to-beat measures --- and a window is
+\emph{down-weighted, never discarded}: a gap in the chart
+at the moment the patient is most active would be indistinguishable from a
+calm patient, whereas a zero weight contributes exactly what a discarded
+window would while remaining computed, displayed, and stored
+(\reqFR{fr13}, \reqNFR{nfr8}).
+
+The motion term is a linear ramp between a fully-trusted and a fully-untrusted
+motion level, held in two tiers because the two metric families fail at
+different rates: recovering an average rate survives corrupted beats that
+destroy beat-to-beat timing. The bands are distinct from the still-wrist floor
+of Section~\ref{sec:calibration}: the floor (0.02\,g by default) decides
+whether a single sample counts as moving at all --- it defines the active
+fraction and gates the cadence search --- while a band's low edge is the level
+at which trust begins to decay. With the default bands (HRV 0.03--0.12\,g, HR
+0.08--0.35\,g), a still wrist measured at 0.006\,g leaves both weights at 1.00,
+while vigorous arm-waving at ${\sim}0.10$\,g yields $w_{hrv}=0.22$ and
+$w_{hr}=0.93$ --- the estimate leans on heart rate as movement rises, with no
+branch deciding that it should. The HRV ceiling of 0.12\,g was placed by
+measurement: detection consistency against motion, logged per window, collapsed
+between 0.14 and 0.17\,g (Table~\ref{tab:staircase}), and the ceiling sits just
+before that knee. It is a property of the detector, and per-patient calibration
+may tighten the band's low end but never raises the ceiling.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}rrr@{}}
+\toprule
+\textbf{Motion (g)} & \textbf{Detection consistency} & \textbf{Surviving intervals} \\
+\midrule
+0.071 & 1.016 & 34 \\
+0.078 & 0.882 & 25 \\
+0.101 & 0.836 & 23 \\
+0.141 & 0.862 & 23 \\
+0.167 & 0.657 & 17 \\
+0.186 & 0.593 & 10 \\
+\bottomrule
+\end{tabular}
+\caption{Beat-detection quality against wrist motion (SM-R920, staircase
+protocol): intact to ${\sim}0.07$\,g, degraded but usable to ${\sim}0.14$\,g,
+collapsed beyond ${\sim}0.17$\,g.}
+\label{tab:staircase}
+\end{table}
+
+Motion alone does not predict every detection failure, so $w_{hrv}$ carries a
+second, multiplicative factor measured from the beats themselves. Its first
+term ramps on the deviation of \emph{detection consistency} --- the ratio
+between the rate implied by counting peaks and the rate implied by the
+surviving intervals --- from 1.0; the two diverge sharply when beats are
+missed. Its second term ramps on the RMSSD/SDNN ratio --- the same statistic that
+served in Section~\ref{subsec:phone-artifacts} as evidence, but for a
+different failure: an isolated outlier pushes the ratio towards $\sqrt{2}$ and
+is removed by the median rule, whereas \emph{sustained} alternation between
+the systolic peak and the dicrotic notch drives it towards 2 and survives that
+rule, since the alternating intervals agree with their neighbours. That
+failure preserves the beat count and the mean interval, so consistency reads
+1.00 while timing is destroyed, and it was observed on hardware producing
+RMSSD of 300--550\,ms at a still wrist. The direction of
+that error is the dangerous one --- the anxiety index is a drop from baseline
+clamped at zero, so inflated RMSSD reads as maximum calm and masks a real
+alarm rather than raising a false one. Both quality terms reach exact zero,
+and $w_{hrv}$ is their product with the motion term.
+
+Unknown motion is treated as trusted, not as zero: an absent accelerometer, a
+dropped channel, or an uncovered span falls back to
+\texttt{MotionWeights.TRUSTED}, reproducing the system's behaviour before
+motion measurement existed rather than silently suppressing every reading
+(\reqNFR{nfr4}). The detection-quality factor still applies in that case,
+since it needs no accelerometer. All thresholds live in a single configuration
+object, \texttt{MotionConfig}, fixed at session start
+(\reqNFR{nfr10}, \reqNFR{nfr15}); after calibration,
+\texttt{MotionConfig.fromCalibration} replaces its motion bands with values
+derived from the patient's own two phases (Section~\ref{sec:calibration}).
+
+\subsection{Anxiety Estimation and Alerting}\label{subsec:phone-alerts}
+\texttt{AnxietyEstimator} fuses two terms by their weights:
+\[
+raw = \frac{w_{hr}\,a_{hr} + w_{hrv}\,a_{hrv}}{w_{hr} + w_{hrv}},
+\]
+where $a_{hrv}$ is the fractional RMSSD drop from the patient's baseline,
+clamped to $[0,1]$, and $a_{hr}$ maps the fractional heart-rate rise onto the
+same scale piecewise-linearly through the \texttt{AlertThresholds} anchors ---
+a rise of 15\,\% maps to 0.30 and 30\,\% to 0.50, the index values at which
+the two alert levels fire, so a rise that would be called elevated reads
+identically to an RMSSD drop that would be. Without that anchoring the two terms would be
+arbitrary relative to each other, and the fused value would shift with the
+weights rather than with the patient. When a movement calibration exists, both
+baselines are interpolated between the seated and moving anchors according to
+the window's motion level, which closes the orthostatic false positive:
+standing genuinely lowers RMSSD and raises heart rate, and judged against a
+seated baseline that physiology reads as anxiety.
+
+The displayed value is an exponential moving average,
+$s \mathrel{+}= c \cdot \alpha \cdot (raw - s)$ with $\alpha = 0.3$ and $c$
+the window's confidence, seeded with the first raw value rather than zero ---
+a patient already aroused at session start must not be shown as calm for the
+first half minute. When both weights are zero the previous value is held,
+exactly: zero total weight means no usable evidence, not a calm patient, and
+the held state is visible through the stored confidence.
+
+\texttt{AlertEvaluator} evaluates alerts on the fused index alone; the raw
+metrics are display-only. The motivation is attribution, and it was measured: with
+per-metric alerts, two minutes of arm-waving at a still-calm heart produced
+twelve false high alerts; on the fused index with the gates below, the same
+protocol produced none, and a 285-second mixed still-and-walking session
+produced 126 stored samples and no false alert. Three gates apply
+(\reqFR{fr14}, \reqNFR{nfr9}, \reqNFR{nfr12}): an alert may be raised or
+escalated only when $w_{hrv} \geq 0.5$ --- never gated on $w_{hr}$ or on the
+combined confidence, since heart rate alone cannot distinguish exertion from
+anxiety; a breach must persist in three of the last five windows, rejecting
+single-window transients; and low confidence never clears a standing alert ---
+the alert is held, for at most sixty seconds, after which it is downgraded one
+level rather than silently dropped. Every alert is stored with a flag
+recording whether it was measured or held. One limitation is inherent in the
+design and stated as such: thirty-second windows, smoothing, and persistence
+attenuate transient stimuli --- the system targets sustained arousal, not
+startle responses.
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.95\textwidth,keepaspectratio]{Figures/analysis_pipeline.png}
+\caption{One analysis pass, executed once per second: the locked dual
+snapshot, the beat-detection stages (filtering, adaptive peak picking,
+sub-sample refinement), the artefact filters, cadence rejection on the
+heart-rate path, confidence weighting, fused estimation, alert evaluation,
+and the emission of the resulting sample to the interface, the record, and
+the live channel.}
+\label{fig:analysis-pipeline}
+\end{figure}
+
+\subsection{Unattended Operation and Command Handling}\label{subsec:phone-relay}
+The remaining subsections leave the signal pipeline for the application's
+other role: staying alive without supervision, obeying the console, and
+persisting what the pipeline produces. The relay must survive backgrounding,
+screen-off, process death, and reboot (\reqFR{fr8}, \reqFR{fr9}). \texttt{RelayForegroundService} anchors it: a
+foreground service of the \texttt{connectedDevice} type --- chosen both
+because it describes the role and because it is among the few types Android~15
+still permits to start from \texttt{BOOT\_COMPLETED}, which is exactly when an
+unattended phone must recover --- returning \texttt{START\_STICKY} and
+carrying a low-importance notification. \texttt{BootReceiver} restarts it
+after a reboot; Firebase authentication persists across restarts, so the service
+resumes its role without interaction once the device is first unlocked. The
+service reacts to authentication state: on sign-in it starts the
+synchronisation coordinator, and it polls the watch's reachability every
+thirty seconds --- polled because the platform offers no ``watch went away''
+callback --- publishing the result so the console can disable controls with a
+reason rather than let commands be issued to an absent device
+(\reqFR{fr11}).
+
+Binding to a session is driven entirely by data. The
+\texttt{SessionSyncCoordinator} holds a snapshot listener on the therapist
+document's \texttt{activeSessionId} field:
+when it changes, the previous session's live node is released, the new
+session's ownership entry is registered in the real-time store \emph{before}
+any live or command traffic (the security rules authorise against it), and the
+command listener attaches. The console moves the phone between sessions by
+writing one field; nobody touches the device.
+
+Commands arrive as records in the real-time store and carry explicit state:
+\textit{pending} $\rightarrow$ \textit{acknowledged} $\rightarrow$
+\textit{completed} or \textit{failed}, with server timestamps at each
+transition (\reqFR{fr10}, \reqNFR{nfr3}). \texttt{CommandConsumer} executes
+only records still pending --- which makes redelivery after a reconnect idempotent --- and
+only those addressed to it: commands carry a \texttt{target} discriminator
+because the same node also serves the headset, and acknowledging another
+device's command would report work never done. A command addressed to the
+phone but unrecognised is explicitly failed with a reason, not ignored. The
+six phone commands map onto the repository's transitions: the two calibration
+phases, start, pause, resume, stop.
+
+\subsection{Persistence and Live Publication}\label{subsec:phone-persistence}
+\texttt{SessionSyncCoordinator} is the only place the pipeline meets the
+database: it subscribes to the repository's flows and fans each out to the
+durable record (\texttt{SessionRecordRepository}), the live channel
+(\texttt{LiveSessionPublisher}), or both, with device presence maintained by
+\texttt{PresencePublisher}. The domain layer contains no storage reference,
+which is what kept it testable and let the storage layer be added without
+touching the analysis (\reqNFR{nfr15}).
+
+The durable record is written in batches: \texttt{BiometricSample}s accumulate
+into thirty-second chunks, sixty writes for a thirty-minute session instead of
+eighteen hundred (\reqNFR{nfr11}), with the final partial chunk flushed at
+stop. Each stored sample carries, besides the metrics, the confidence, the
+motion level and active fraction, the two unfused index terms, and the
+per-window signal quality; each stored alert carries the measured-or-held
+flag. The record is deliberately rich enough that every reading can be
+re-interpreted later (\reqFR{fr16}). Phase changes, baselines (both phases),
+the motion calibration, and the end-of-session summary are written as they
+occur.
+
+The live channel is the opposite trade: one node per session, overwritten in
+place once per second, so the network footprint is constant in the session's
+length and a console that joins late synchronises immediately
+(\reqFR{fr12}, \reqNFR{nfr11}). Alongside the current sample it carries the
+session phase, the watch state, the calibration countdown --- the only
+progress signal during the longest wait --- a short waveform excerpt for the
+console's PPG display, and sensor errors. The session's ownership entry is
+re-asserted on every phase change, and the live node is removed when the
+session stops or errs, so it cannot outlive the session. Presence uses the
+store's server-side disconnection mechanism: only the server can report a dead
+phone (\reqFR{fr11}).
+
+\subsection{Verification Hooks}\label{subsec:phone-verification}
+Three instruments built into the application produced the measurements cited
+in this chapter and in Chapter~\ref{chap:testing}. A per-window log line
+carries motion, detection consistency, interval counts before and after the
+artefact filter, and all weight terms together, which is what allowed
+detection quality to be plotted against motion (Table~\ref{tab:staircase}) and
+the artefact filter's effect to be quantified: the fraction of still windows
+falling below the alert gate dropped from 51\,\% to 15--16\,\% with the
+local-median rule in place. A once-per-session alignment check prints both
+streams' spans and sample counts over the same window --- the acceptance
+evidence for the timestamp alignment everything else rests on (50 PPG and 50
+accelerometer samples over the same 1962\,ms span on hardware). Finally,
+\texttt{SimulatedWatch} substitutes the transport hop alone, injecting
+synthetic packets --- generated from known interval series, with a scripted
+ramp towards a stressed rhythm --- into the same parsing, windowing, and
+alerting paths as real traffic, so the full pipeline, alerts included, can be
+exercised on a single emulator.

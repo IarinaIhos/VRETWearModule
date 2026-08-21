@@ -1,0 +1,103 @@
+% =====================================================================
+% Chapter 5 -- Technologies, Libraries, and Devices
+% Insert BEFORE the section "The Watch Application" -- it opens the
+% implementation half of the chapter and serves every later section.
+% Fill in: Unity version (footnote below).
+% =====================================================================
+
+\section{Technologies, Libraries, and Devices}\label{sec:technologies}
+The four applications are built on the platforms native to their devices, and
+the libraries employed follow directly from the architectural decisions of
+Chapter~\ref{chap:analysis}: reactive streams for the propagation of state,
+explicit serialisation at every device boundary, and the mediated data layer
+as the sole means of communication. Table~\ref{tab:tech-stack} summarises the
+stack of each component; the remainder of this section states briefly what
+each element contributes.
+
+\begin{table}[h]
+\centering
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{3.3cm}>{\raggedright\arraybackslash}p{7.6cm}@{}}
+\toprule
+\textbf{Component} & \textbf{Platform / language} & \textbf{Principal libraries} \\
+\midrule
+Watch & Wear OS (min.\ API 30, target 36), Kotlin 2.2 &
+Samsung Health Sensor SDK 1.4.1; Play Services Wearable 19.0 (Data Layer);
+Compose for Wear OS; kotlinx.coroutines 1.10; kotlinx.serialization 1.11 \\
+\addlinespace[0.4em]
+Phone & Android, Kotlin 2.2 &
+Firebase Android SDK (BoM 33.7: Authentication, Cloud Firestore, Realtime
+Database); Play Services Wearable 19.0; Jetpack Compose;
+kotlinx.coroutines 1.10; kotlinx.serialization 1.11 \\
+\addlinespace[0.4em]
+Console & Electron 33, TypeScript 5.7, Node.js &
+React 18.3; Zustand 5 (application state); Firebase JavaScript SDK 11;
+uPlot 1.6 (live charting); Vite 5 / electron-vite (build) \\
+\addlinespace[0.4em]
+Headset & Unity\footnotemark, C\# &
+Firebase Unity SDK (Realtime Database, Authentication) \\
+\addlinespace[0.4em]
+Tests & JUnit 4.13 &
+kotlinx-coroutines-test (virtual-time execution of the state machines) \\
+\bottomrule
+\end{tabular}
+\caption{Technology stack of the system's components.}
+\label{tab:tech-stack}
+\end{table}
+\footnotetext{Insert the Unity editor version used for the headset build.}
+
+On both Android applications, Kotlin coroutines and their \texttt{Flow}
+abstractions carry every stream in the system --- sensor batches, session
+state, live readings --- so that the observer relationships described in the
+preceding sections are expressed uniformly, and so that the state machines
+can be executed under virtual time in unit tests. The
+\texttt{kotlinx.serialization} library produces the JSON exchanged between
+the watch and the phone; the same compiler-generated serialisers are used on
+both sides of the boundary, but since the two modules declare their models
+separately, the wire format is additionally pinned by tests. The Samsung
+Health Sensor SDK, distributed by the manufacturer as a library archive,
+is the sole route to the watch's raw sensor streams
+(Section~5.3\footnote{Adjust to the final number of the ``Architectural
+Patterns and Sensor Access'' section.}); the Wear OS Data Layer, through its
+channel, message, and capability clients, is the sole transport between watch
+and phone (\reqNFR{nfr18}).
+
+The phone and the console meet only in the two Firebase stores. On the
+phone, the Firebase Android SDK provides the durable writes to Cloud
+Firestore and the low-latency traffic of the Realtime Database, including the
+server-side disconnection records on which presence rests. The console
+reaches the same stores through the Firebase JavaScript SDK from an Electron
+renderer; React renders the interface, Zustand holds the application state
+observed by it, and uPlot draws the once-per-second charts --- chosen for its
+ability to redraw a sliding sixty-sample window at that cadence with
+negligible cost. TypeScript's structural typing expresses the ports of the
+hexagonal architecture as plain interfaces, checked at compile time.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Role} & \textbf{Device} & \textbf{Relevant characteristics} \\
+\midrule
+Sensor watch & Samsung Galaxy Watch5 Pro (SM-R920) &
+BioActive sensor (PPG at 25\,Hz), 3-axis accelerometer \\
+Relay phone & Samsung Galaxy A04e (SM-A042F) &
+entry-class hardware; performs the whole analysis \\
+Console & commodity laptop & Windows; no special requirements \\
+Headset & standalone VR headset & runs the Unity exposure environment \\
+\bottomrule
+\end{tabular}
+\caption{Devices of the reference deployment.}
+\label{tab:devices}
+\end{table}
+
+Two facts about Table~\ref{tab:devices} bear stating. Every device is
+commercially available consumer hardware, unmodified, in accordance with
+\reqNFR{nfr17}; and the relay phone is deliberately an entry-class model ---
+the complete signal-processing pipeline of
+Chapter~\ref{chap:analysis} runs comfortably at its one-second cadence on
+hardware near the bottom of the current market, which supports the claim
+that the system imposes no meaningful equipment cost beyond the devices
+themselves.

@@ -1,11 +1,18 @@
 import { commandAvailability, type DevicePresence } from '@domain/clinic'
-import { hasTimedOut, isInFlight, type Command, type PhoneCommandType } from '@domain/command'
+import {
+  hasFailed,
+  hasTimedOut,
+  isInFlight,
+  type PhoneCommand,
+  type PhoneCommandType
+} from '@domain/command'
 import type { Stage } from '@domain/controls'
 
 interface Props {
   readonly stage: Stage
   readonly presence: DevicePresence | null
-  readonly commands: readonly Command[]
+  /** The phone's own feed — headset commands are reported in the headset panel. */
+  readonly commands: readonly PhoneCommand[]
   readonly error: string | null
   readonly onSend: (type: PhoneCommandType) => void
 }
@@ -119,7 +126,7 @@ export function SessionFeedback({
   const relay = commandAvailability(presence)
   const latest = commands[commands.length - 1]
   const pending = latest !== undefined && isInFlight(latest) ? latest : null
-  const failed = latest !== undefined && latest.status === 'failed' ? latest : null
+  const failed = latest !== undefined && hasFailed(latest) ? latest : null
   const unanswered = pending !== null && hasTimedOut(pending, Date.now())
 
   const nothingToSay =

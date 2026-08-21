@@ -29,38 +29,32 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
 
     private var ppgTracker: HealthTracker? = null
     private var hrTracker: HealthTracker? = null
-    private var ecgTracker: HealthTracker? = null
     private var accelTracker: HealthTracker? = null
 
     @Volatile private var ppgKeysLogged = false
     @Volatile private var hrKeysLogged = false
     @Volatile private var accelKeysLogged = false
 
-    /** Accumulated only until the gravity reference has been reported, then discarded. */
-    private val calibrationSamples = mutableListOf<Triple<Int, Int, Int>>()
-    private var calibrationStartedAtMs = 0L
-    private var calibrationLastAtMs = 0L
+    private val gravitySamples = mutableListOf<Triple<Int, Int, Int>>()
+    private var gravityStartedAtMs = 0L
+    private var gravityLastAtMs = 0L
 
     private val _ppgFlow = MutableSharedFlow<PpgPacket>(extraBufferCapacity = PPG_BUFFER)
     private val _hrFlow = MutableSharedFlow<HrPacket>(extraBufferCapacity = HR_BUFFER)
-    private val _ecgFlow = MutableSharedFlow<EcgPacket>(extraBufferCapacity = ECG_BUFFER)
     private val _accelFlow = MutableSharedFlow<AccelPacket>(extraBufferCapacity = ACCEL_BUFFER)
     private val _errors = MutableSharedFlow<SensorError>(extraBufferCapacity = ERROR_BUFFER)
 
     override val errors: Flow<SensorError> = _errors.asSharedFlow()
     override fun getPpgFlow(): Flow<PpgPacket> = _ppgFlow.asSharedFlow()
     override fun getHrFlow(): Flow<HrPacket> = _hrFlow.asSharedFlow()
-    override fun getEcgFlow(): Flow<EcgPacket> = _ecgFlow.asSharedFlow()
     override fun getAccelFlow(): Flow<AccelPacket> = _accelFlow.asSharedFlow()
 
     private val connectionListener = object : ConnectionListener {
         override fun onConnectionSuccess() {
-            Log.d(TAG, "Health Tracking Service connected")
             connectionResult?.complete(Unit)
         }
 
         override fun onConnectionEnded() {
-            Log.d(TAG, "Health Tracking Service connection ended")
             healthTrackingService = null
         }
 
@@ -73,23 +67,11 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         }
     }
 
-    override fun isConnected(): Boolean = healthTrackingService != null
-
-    override fun supportsEcg(): Boolean = supports(HealthTrackerType.ECG_ON_DEMAND)
-
-    /**
-     * [HealthTrackingService.connectService] is asynchronous, so callers must wait for
-     * [ConnectionListener] before asking for a tracker - otherwise every tracker request
-     * races the connection and intermittently returns nothing.
-     */
+    /** connectService is asynchronous so tracker requests made before the ConnectionListener
+    fires intermittently return nothing*/
     override suspend fun connect() {
         trackerLock.withLock {
-            // Logged: an already-connected service is the ordinary case, but silence here made
-            // it impossible to tell a reused connection from one that never happened.
-            if (healthTrackingService != null) {
-                Log.d(TAG, "connect: reusing the existing health service connection")
-                return
-            }
+            if (healthTrackingService != null) return
             val pending = CompletableDeferred<Unit>()
             connectionResult = pending
             val service = HealthTrackingService(connectionListener, context)
@@ -106,45 +88,15 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         }
     }
 
-    override suspend fun startEcg() {
-        trackerLock.withLock {
-            val service = requireService()
-            if (ecgTracker != null) return
-            // The SDK returns invalid ECG values if a continuous tracker is running alongside it.
-            if (ppgTracker != null || hrTracker != null) fail(SensorError.ConcurrentTracker)
-            if (!supports(HealthTrackerType.ECG_ON_DEMAND)) {
-                fail(SensorError.TrackerUnsupported("ECG_ON_DEMAND"))
-            }
-            ecgTracker = obtainTracker("ECG") {
-                service.getHealthTracker(HealthTrackerType.ECG_ON_DEMAND)
-            }.withListener("ECG") { emitEcg(it) }
-        }
-    }
-
     override suspend fun startPpg() {
         trackerLock.withLock {
             val service = requireService()
-            // A live tracker means no listener is attached this time round, so nothing will
-            // stream. Silent, that is indistinguishable from a sensor producing no signal.
-            if (ppgTracker != null) {
-                Log.w(TAG, "startPpg: a PPG tracker is already registered - not re-attaching")
-                return
-            }
-            if (ecgTracker != null) fail(SensorError.ConcurrentTracker)
+            // A live tracker means no listener would be attached this time round
+            if (ppgTracker != null) return
 
-            // PPG_GREEN is a dedicated single-channel tracker whose data is keyed by
-            // PpgGreenSet. It is preferred over PPG_CONTINUOUS + Set<PpgType>, which pairs
-            // with PpgSet - mixing the two yields no error, just a stream of type defaults.
-            // Green is also the only channel HRV needs.
-            val useGreenTracker = supports(HealthTrackerType.PPG_GREEN)
-            Log.i(
-                TAG,
-                "PPG tracker selection: PPG_GREEN supported=$useGreenTracker, " +
-                    "PPG_CONTINUOUS supported=${supports(HealthTrackerType.PPG_CONTINUOUS)}"
-            )
-
+            // PPG_GREEN keys its data by PpgGreenSet and PPG_CONTINUOUS by PpgSet
             ppgTracker = when {
-                useGreenTracker -> obtainTracker("PPG_GREEN") {
+                supports(HealthTrackerType.PPG_GREEN) -> obtainTracker("PPG_GREEN") {
                     service.getHealthTracker(HealthTrackerType.PPG_GREEN)
                 }
                 supports(HealthTrackerType.PPG_CONTINUOUS) -> obtainTracker("PPG") {
@@ -162,7 +114,6 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         trackerLock.withLock {
             val service = requireService()
             if (hrTracker != null) return
-            if (ecgTracker != null) fail(SensorError.ConcurrentTracker)
             if (!supports(HealthTrackerType.HEART_RATE_CONTINUOUS)) {
                 fail(SensorError.TrackerUnsupported("HEART_RATE_CONTINUOUS"))
             }
@@ -172,21 +123,11 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         }
     }
 
-    /**
-     * Never fails the session.
-     *
-     * Motion is an aid to interpreting PPG, not a clinical signal in its own right. A watch
-     * whose accelerometer is unavailable should still record a session — every window simply
-     * carries no motion score, and the weighting falls back to trusting them, which is exactly
-     * the behaviour this system had before motion existed.
-     */
+    // A missing accelerometer costs the motion context, not the session
     override suspend fun startAccel() {
         trackerLock.withLock {
             val service = requireService()
-            if (accelTracker != null) {
-                Log.w(TAG, "startAccel: an accelerometer tracker is already registered")
-                return
-            }
+            if (accelTracker != null) return
             if (!supports(HealthTrackerType.ACCELEROMETER)) {
                 Log.w(TAG, "ACCELEROMETER unsupported - windows will carry no motion score")
                 return
@@ -197,8 +138,6 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
 
             if (accelTracker == null) {
                 Log.w(TAG, "Could not obtain the accelerometer tracker - continuing without it")
-            } else {
-                Log.i(TAG, "Accelerometer tracker started")
             }
         }
     }
@@ -207,7 +146,6 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         trackerLock.withLock {
             listOf(hrTracker, ppgTracker, accelTracker).forEach { tracker ->
                 runCatching { tracker?.flush() }
-                    .onFailure { Log.d(TAG, "flush failed: ${it.message}") }
             }
         }
     }
@@ -217,13 +155,11 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
             ppgKeysLogged = false
             hrKeysLogged = false
             accelKeysLogged = false
-            listOf(ppgTracker, hrTracker, ecgTracker, accelTracker).forEach { tracker ->
+            listOf(ppgTracker, hrTracker, accelTracker).forEach { tracker ->
                 runCatching { tracker?.unsetEventListener() }
-                    .onFailure { Log.w(TAG, "unsetEventListener failed: ${it.message}") }
             }
             ppgTracker = null
             hrTracker = null
-            ecgTracker = null
             accelTracker = null
         }
     }
@@ -232,29 +168,6 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         val service = healthTrackingService ?: return
         healthTrackingService = null
         runCatching { service.disconnectService() }
-            .onFailure { Log.w(TAG, "disconnectService failed: ${it.message}") }
-    }
-
-    private fun emitEcg(dataPoints: List<DataPoint>) {
-        if (dataPoints.isEmpty()) return
-        val millivolts = ArrayList<Float>(dataPoints.size)
-        val sequence = ArrayList<Int>(dataPoints.size)
-        var leadOff = EcgPacket.LEAD_OFF_DETACHED
-        for (point in dataPoints) {
-            millivolts.add(point.valueOrNull(ValueKey.EcgSet.ECG_MV) ?: continue)
-            point.valueOrNull(ValueKey.EcgSet.SEQUENCE)?.let { sequence.add(it) }
-            point.valueOrNull(ValueKey.EcgSet.LEAD_OFF)?.let { leadOff = it }
-        }
-        if (millivolts.isEmpty()) return
-        _ecgFlow.tryEmit(
-            EcgPacket(
-                timestampMs = dataPoints.first().timestamp,
-                endTimestampMs = dataPoints.last().timestamp,
-                ecgMv = millivolts,
-                sequence = sequence,
-                leadOff = leadOff
-            )
-        )
     }
 
     private fun emitPpg(dataPoints: List<DataPoint>) {
@@ -266,10 +179,8 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         val red = ArrayList<Int>(dataPoints.size)
         val greenStatus = ArrayList<Int>(dataPoints.size)
         for (point in dataPoints) {
-            // The SDK exposes the green channel under two different key sets depending on how
-            // the tracker was requested. An absent key yields the type default rather than an
-            // error, so reading the wrong one produces a silent stream of zeroes - which is
-            // indistinguishable from a dead sensor unless both are tried.
+            /** An absent key reads as the type default rather than an error, so both key sets
+            are tried*/
             val greenValue = point.valueOrNull(ValueKey.PpgSet.PPG_GREEN)
                 ?.takeIf { it != 0 }
                 ?: point.valueOrNull(ValueKey.PpgGreenSet.PPG_GREEN)
@@ -312,19 +223,13 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         val validIbi = ibi.filterIndexed { index, value ->
             value != 0 && ibiStatus.getOrNull(index) == IBI_STATUS_VALID
         }
-        // Emitted even when the status is poor, so a dropout shows as a gap on the
-        // therapist's chart rather than a stale value that looks like real data.
+        /** Emitted even when the status is poor, so a dropout shows as a gap rather than a
+        stale value that looks like real data*/
         _hrFlow.tryEmit(HrPacket(point.timestamp, hr, status, validIbi))
     }
 
-    /**
-     * Transports the axes untouched.
-     *
-     * No magnitude, no gravity removal, no filtering here. The scale of these counts is
-     * device-specific, and a watch that quietly converted them would hide the one number the
-     * phone needs in order to calibrate its own conversion - the resting magnitude. Sending raw
-     * counts keeps that visible and keeps the watch a transport, as it already is for ECG.
-     */
+    /** Axes are transported untouched; the counts-per-g scale is device-specific and the
+    conversion belongs on the phone, where the reference is configured*/
     private fun emitAccel(dataPoints: List<DataPoint>) {
         if (dataPoints.isEmpty()) return
         diagnoseAccel(dataPoints)
@@ -353,19 +258,9 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         )
     }
 
-    /**
-     * Measures the gravity reference, rather than sampling it.
-     *
-     * `GRAVITY_COUNTS` is the one value in the motion path that cannot be guessed - the SDK
-     * reports raw device-specific integers - and every motion figure is wrong by a constant
-     * factor until it is right. A single data point is far too noisy to set it from, so this
-     * accumulates a few seconds and reports a distribution.
-     *
-     * Per-axis means are reported alongside the magnitude so orientation can be checked: turn
-     * the wrist between runs and the axes should redistribute completely while the magnitude
-     * stays put. If the magnitude moves with orientation, the axes are not what we think they
-     * are and no threshold derived from them would mean anything.
-     */
+    /**Measures the counts-per-g reference over a few seconds of still wrist and logs the
+    distribution. Per-axis means are included so orientation can be checked: turning the
+    wrist should redistribute the axes while the magnitude stays put*/
     private fun diagnoseAccel(dataPoints: List<DataPoint>) {
         if (accelKeysLogged) return
 
@@ -373,16 +268,16 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
             val ax = point.valueOrNull(ValueKey.AccelerometerSet.ACCELEROMETER_X) ?: continue
             val ay = point.valueOrNull(ValueKey.AccelerometerSet.ACCELEROMETER_Y) ?: continue
             val az = point.valueOrNull(ValueKey.AccelerometerSet.ACCELEROMETER_Z) ?: continue
-            if (calibrationSamples.isEmpty()) calibrationStartedAtMs = point.timestamp
-            calibrationSamples += Triple(ax, ay, az)
-            calibrationLastAtMs = point.timestamp
+            if (gravitySamples.isEmpty()) gravityStartedAtMs = point.timestamp
+            gravitySamples += Triple(ax, ay, az)
+            gravityLastAtMs = point.timestamp
         }
 
-        val elapsed = calibrationLastAtMs - calibrationStartedAtMs
-        if (calibrationSamples.size < MIN_GRAVITY_SAMPLES || elapsed < GRAVITY_WINDOW_MS) return
+        val elapsed = gravityLastAtMs - gravityStartedAtMs
+        if (gravitySamples.size < MIN_GRAVITY_SAMPLES || elapsed < GRAVITY_WINDOW_MS) return
 
         accelKeysLogged = true
-        val magnitudes = calibrationSamples.map { (x, y, z) ->
+        val magnitudes = gravitySamples.map { (x, y, z) ->
             kotlin.math.sqrt(x.toDouble() * x + y.toDouble() * y + z.toDouble() * z)
         }
         val mean = magnitudes.average()
@@ -400,13 +295,13 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
             ("GRAVITY REFERENCE axis means: x=%.1f y=%.1f z=%.1f. " +
                 "If the wrist was still, set MotionConfig.GRAVITY_COUNTS = %.0f")
                 .format(
-                    calibrationSamples.map { it.first }.average(),
-                    calibrationSamples.map { it.second }.average(),
-                    calibrationSamples.map { it.third }.average(),
+                    gravitySamples.map { it.first }.average(),
+                    gravitySamples.map { it.second }.average(),
+                    gravitySamples.map { it.third }.average(),
                     mean
                 )
         )
-        calibrationSamples.clear()
+        gravitySamples.clear()
     }
 
     private fun HealthTracker.withListener(
@@ -421,11 +316,7 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         })
     }
 
-    /**
-     * Reports which key set actually carries values, once per session. An absent key returns
-     * the type default rather than throwing, so without this a wrong key set is
-     * indistinguishable from a sensor that produces nothing.
-     */
+    // Logs which key set carries values, once per session
     private fun diagnosePpgKeys(point: DataPoint) {
         if (ppgKeysLogged) return
         ppgKeysLogged = true
@@ -489,7 +380,7 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         else -> e.message ?: "Samsung Health is unavailable."
     }
 
-    /** [DataPoint.getValue] both returns null and throws for absent keys, so guard against both. */
+    // getValue both returns null and throws for absent keys, so guard against both
     private fun <T> DataPoint.valueOrNull(key: ValueKey<T>): T? =
         try {
             getValue(key)
@@ -501,12 +392,9 @@ class SamsungSensorDataSource(private val context: Context) : SensorDataSource {
         const val TAG = "VRET_WEAR"
         const val CONNECT_TIMEOUT_MS = 10_000L
         const val PPG_BUFFER = 256
-        const val ECG_BUFFER = 256
         const val HR_BUFFER = 32
         const val ACCEL_BUFFER = 256
         const val ERROR_BUFFER = 8
-
-        /** Long enough that sensor noise averages out rather than being read as the value. */
         const val GRAVITY_WINDOW_MS = 5_000L
         const val MIN_GRAVITY_SAMPLES = 50
         const val PPG_STATUS_UNKNOWN = -1

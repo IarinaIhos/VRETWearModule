@@ -28,8 +28,7 @@ class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        // Either permission is sufficient depending on the watch's OS version: newer watches
-        // gate the sensors behind READ_HEART_RATE, older ones behind BODY_SENSORS.
+        // Newer watches gate the sensors behind READ_HEART_RATE, older ones behind BODY_SENSORS
         val granted = results[HEART_RATE_PERMISSION] == true ||
             results[Manifest.permission.BODY_SENSORS] == true ||
             hasSensorAccess()
@@ -45,12 +44,10 @@ class MainActivity : ComponentActivity() {
             initializer { SessionViewModel(repository) }
         })[SessionViewModel::class.java]
 
-        // Sensors fail with PERMISSION_ERROR until the health permissions are granted.
         requestSensorPermissions()
 
-        // The foreground service is started from here, not from the command listener, because
-        // Android forbids a background component from starting one. Once running it survives
-        // the screen turning off, which is what lets a session continue unattended.
+        /** Started from the activity, not the command listener since Android forbids a background
+         * component from starting a foreground service.*/
         lifecycleScope.launch {
             repository.sessionState.collect { state ->
                 if (state.needsSensors) startSensorService() else stopSensorService()
@@ -67,9 +64,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isVisible = true
-        // Whichever route brought the app forward, the prompt has served its purpose.
         getSystemService(NotificationManager::class.java)
-            ?.cancel(WearCommandListenerService.CALIBRATION_NOTIFICATION_ID)
+            ?.cancel(WearCommandListenerService.COMMAND_NOTIFICATION_ID)
     }
 
     override fun onPause() {
@@ -79,14 +75,10 @@ class MainActivity : ComponentActivity() {
 
     private fun requestSensorPermissions() {
         val required = buildList {
-            // Covers every tracker only on targetSdk 35 and below; kept for older watches.
             add(Manifest.permission.BODY_SENSORS)
-            // One permission per sensor family, as the SDK requires from targetSdk 36.
             add(HEART_RATE_PERMISSION)
             add(PPG_PERMISSION)
-            add(ECG_PERMISSION)
-            // Declared but previously never requested, which left the health foreground
-            // service unable to start mid-session.
+            add(SAMSUNG_HEALTH_PERMISSION)
             add(Manifest.permission.ACTIVITY_RECOGNITION)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
@@ -106,10 +98,8 @@ class MainActivity : ComponentActivity() {
         val intent = Intent(this, SensorForegroundService::class.java)
         try {
             startForegroundService(intent)
-            Log.i(TAG, "Sensor foreground service started - session survives screen off")
         } catch (e: Exception) {
-            // Should not happen from a visible activity, but a failure here means the session
-            // will stop when the watch sleeps, so it must be visible in the log.
+            // A failure means the session stops when the watch sleeps.
             Log.e(TAG, "Could not start the sensor foreground service: ${e.message}")
         }
     }
@@ -118,7 +108,6 @@ class MainActivity : ComponentActivity() {
         runCatching { stopService(Intent(this, SensorForegroundService::class.java)) }
     }
 
-    /** True when either the modern or the legacy sensor permission has been granted. */
     private fun hasSensorAccess(): Boolean =
         ContextCompat.checkSelfPermission(this, HEART_RATE_PERMISSION) ==
             PackageManager.PERMISSION_GRANTED ||
@@ -126,22 +115,17 @@ class MainActivity : ComponentActivity() {
             PackageManager.PERMISSION_GRANTED
 
     companion object {
-        /**
-         * Whether this activity is in front.
-         *
-         * Needed because there is no way to ask afterwards whether a background activity launch
-         * succeeded: Android blocks them silently rather than throwing, so the only reliable
-         * signal is the activity itself reporting that it arrived.
-         */
+        /** A background activity launch is blocked silently, so the activity reports its own
+         * visibility, so this is the only reliable signal telling us the launch worked*/
         @Volatile
         var isVisible: Boolean = false
             private set
 
         private const val TAG = "VRET_WEAR"
-        // Referenced by name rather than via Manifest.permission, which does not define them.
         const val HEART_RATE_PERMISSION = "android.permission.health.READ_HEART_RATE"
         const val PPG_PERMISSION = "android.permission.health.READ_OXYGEN_SATURATION"
-        const val ECG_PERMISSION =
+        /** Samsung's raw-sensor-data permission, required by some SDK versions */
+        const val SAMSUNG_HEALTH_PERMISSION =
             "com.samsung.android.hardware.sensormanager.permission.READ_ADDITIONAL_HEALTH_DATA"
     }
 }
