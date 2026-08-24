@@ -41,6 +41,13 @@ admits exactly the two intended peers. The `recordingLog` audit path lives under
 - **Supersession**: every signalling message carries a `negotiationId`; anything not matching
   the current one is ignored. Restart = a fresh UUID written to `/request`. That is the whole
   staleness rule for signalling.
+- **Sender-side diagnostics (temporary)**: while the Quest no-RTP investigation is open,
+  Unity publishes a stats line to `live/{sessionId}/vr/videoDebug`
+  (`src:<captured>f@<fps> … enc:<encoded> sent:<sent> bytes:<sent> … pc:<state>`). The panel
+  shows it in the dev diagnostics line (`tx …`) and in the "connected, but no video" overlay
+  ("headset reports: …"): `src:0` means the headset's capture is dead, `src>0 enc:0` means
+  its encoder is; both advancing while the picture is missing points back at this receiver.
+  Null on builds without it; remove the display when the Unity side retires the field.
 - **Recording is local-only and consent-gated**: enabled only while video is live, behind an
   explicit per-session confirmation that names the patient-consent requirement, never
   remembered across sessions, never auto-started. The `.webm` is saved to local disk

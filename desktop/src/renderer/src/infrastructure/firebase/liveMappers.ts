@@ -138,7 +138,9 @@ function toVrState(value: unknown): VrLiveState | null {
     // -1 is Unity's own vocabulary for "this device does not report battery".
     batteryPercent: num(data['batteryPercent'], -1),
     // Absent on builds predating video, where nothing was streaming by definition.
-    videoStreaming: bool(data['videoStreaming'])
+    videoStreaming: bool(data['videoStreaming']),
+    // Temporary sender-side stats line for the Quest no-RTP investigation; dev diag only.
+    videoDebug: typeof data['videoDebug'] === 'string' ? data['videoDebug'] : null
   }
 }
 

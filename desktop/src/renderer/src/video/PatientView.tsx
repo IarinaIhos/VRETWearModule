@@ -119,6 +119,7 @@ export function PatientView({ sessionId }: { readonly sessionId: string }): JSX.
             ) : (
               video.candidatePairType
             )}
+            {vr?.videoDebug != null && ` · tx ${vr.videoDebug}`}
           </div>
         )}
 
@@ -175,6 +176,11 @@ export function PatientView({ sessionId }: { readonly sessionId: string }): JSX.
                   ? 'The headset is not sending any frames.'
                   : `Packets arrive (${video.inbound.codec ?? 'unknown codec'}) but none decode.`}
               </span>
+              {/* The sender's own stats line (from /live): src: is frames captured on the
+                  headset, enc: frames encoded — tells apart capture-dead and encoder-dead. */}
+              {vr?.videoDebug != null && (
+                <span className="tiny muted">headset reports: {vr.videoDebug}</span>
+              )}
               <button type="button" className="btn white sm" onClick={video.start}>
                 Restart video
               </button>

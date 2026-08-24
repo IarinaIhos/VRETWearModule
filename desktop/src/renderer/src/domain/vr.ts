@@ -27,6 +27,12 @@ export interface VrLiveState {
    * keep saying true over a frozen picture. Rendered as a secondary indicator only.
    */
   readonly videoStreaming: boolean
+  /**
+   * Sender-side WebRTC stats line Unity publishes while a peer exists (temporary Quest
+   * no-RTP diagnostic): `src:` is frames captured, `enc:` frames encoded, `sent:`/`bytes:`
+   * what left the device. Dev diagnostics only — null on builds without it.
+   */
+  readonly videoDebug: string | null
 }
 
 /**
@@ -66,10 +72,12 @@ export interface VrCommand extends CommandRecord<VrCommandType> {
 }
 
 /**
- * The tower has 21 levels, 0–20. Unity only understands absolute floors — "+1" is computed
- * here from the floor the headset last reported, never from what was last pressed.
+ * The tower serves floors 0–10 (10 = the helipad deck); Unity rejects anything above with a
+ * command error (`SessionCommand.MaxTeleportFloor = 10`). Unity only understands absolute
+ * floors — "+1" is computed here from the floor the headset last reported, never from what
+ * was last pressed.
  */
-export const VR_MAX_FLOOR = 20
+export const VR_MAX_FLOOR = 10
 
 export function clampFloor(floor: number): number {
   return Math.max(0, Math.min(VR_MAX_FLOOR, Math.round(floor)))
