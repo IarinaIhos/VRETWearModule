@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>VRET — stand-in video sender (Unity role)</title>
+    <!--
+      THROWAWAY TEST TOOLING. Plays the Unity side of VIDEO CONTRACT v1 so the console's
+      receiver can be verified without a headset. Served by the Vite dev server only
+      (http://localhost:5173/devtools/sender.html); it is not a build entry and never ships.
+
+      Same origin as the console, so signing in on the console tab signs this page in too.
+    -->
+    <style>
+      body { font: 13px/1.5 system-ui, sans-serif; margin: 16px; background: #101418; color: #e8ecf1; }
+      canvas { width: 480px; height: 270px; background: #000; border-radius: 6px; display: block; }
+      button { margin-right: 8px; padding: 6px 12px; }
+      pre { background: #000; padding: 10px; height: 260px; overflow: auto; font-size: 11.5px; }
+      .row { display: flex; gap: 16px; align-items: flex-start; }
+      .k { color: #9fb3c8; }
+    </style>
+  </head>
+  <body>
+    <h2>Stand-in sender <span class="k" id="who">— not signed in</span></h2>
+    <div class="row">
+      <canvas id="c" width="960" height="540"></canvas>
+      <div>
+        <div>session <code id="session"></code></div>
+        <div>negotiation <code id="neg">—</code></div>
+        <div>connection <code id="conn">—</code> · ice <code id="ice">—</code></div>
+        <div>pair <code id="pair">—</code></div>
+        <div>offers made <code id="offers">0</code> · answers applied <code id="answers">0</code></div>
+        <p>
+          <button id="freeze">Freeze canvas</button>
+          <button id="kill">Close peer (sender dies)</button>
+        </p>
+      </div>
+    </div>
+    <pre id="log"></pre>
+
+    <script type="module">
+      import { onAuthStateChanged } from 'firebase/auth'
+      import {
+        onChildAdded, onValue, push, ref, serverTimestamp, set, update
+      } from 'firebase/database'
+      import { firebaseAuth, realtimeDatabase } from '/src/infrastructure/firebase/firebase'
+
+      const sessionId = new URLSearchParams(location.search).get('session') ?? 'verify-webrtc'
+      document.getElementById('session').textContent = sessionId
+      const $ = (id) => document.getElementById(id)
+
+      const logEl = $('log')
+      function log(...parts) {
+        const line = `${new Date().toISOString().slice(11, 23)} ${parts.join(' ')}`
+        console.log('[sender]', ...parts)
+        logEl.textContent += line + '\n'
+        logEl.scrollTop = logEl.scrollHeight
+      }
+      window.addEventListener('error', (e) => log('ERROR', e.message))
+      window.addEventListener('unhandledrejection', (e) => log('REJECTION', String(e.reason)))
+
+      // ---- canvas source: 960x540 mono, moving clock + counter so latency and freezes show.
+      const canvas = $('c')
+      const ctx = canvas.getContext('2d')
+      let frame = 0
+      let frozen = false
+      window.__frozenAt = null
+      function draw() {
+        if (frozen) return
+        frame++
+        const t = Date.now()
+        ctx.fillStyle = `hsl(${(frame / 3) % 360} 40% 18%)`
+        ctx.fillRect(0, 0, 960, 540)
+        ctx.fillStyle = '#fff'
+        ctx.font = 'bold 72px monospace'
+        ctx.fillText(new Date(t).toISOString().slice(11, 23), 60, 200)
+        ctx.font = 'bold 48px monospace'
+        ctx.fillText(`frame ${frame}`, 60, 300)
+        ctx.fillStyle = '#ff6b5e'
+        ctx.fillRect((t / 4) % 960, 400, 60, 60)
+      }
+      // A worker clock, not rAF/setInterval: a background tab throttles main-thread timers to
+      // 1 Hz and pauses rAF, which would look exactly like a stalled sender.
+      const ticker = new Worker(
+        URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 33)'], { type: 'text/javascript' }))
+      )
+      ticker.onmessage = draw
+      const source = canvas.captureStream(30)
+      const [track] = source.getVideoTracks()
+
+      $('freeze').onclick = () => {
+        frozen = !frozen
+        window.__frozenAt = frozen ? Date.now() : null
+        $('freeze').textContent = frozen ? 'Resume canvas' : 'Freeze canvas'
+        log(frozen ? `CANVAS FROZEN at ${window.__frozenAt} (connection stays open)` : 'canvas resumed')
+      }
+      $('kill').onclick = () => {
+        log(`SENDER DIES at ${Date.now()}: closing peer, keeping listeners`)
+        if (pc) pc.close()
+      }
+
+      // ---- Unity role.
+      const db = realtimeDatabase()
+      const base = `webrtc/${sessionId}`
+      let uid = null
+      let current = null          // CURRENT negotiationId — the only staleness rule
+      let pc = null
+      let bufferedReactCandidates = []
+      let answersSeen = {}
+      let offers = 0, answers = 0
+      let lastRequestId = null
+
+      async function publishVr(videoStreaming) {
+        try {
+          await update(ref(db, `live/${sessionId}/vr`), {
+            appState: 'running', currentFloor: 0, inElevator: false,
+            lastSeenAt: serverTimestamp(), batteryPercent: -1, videoStreaming
+          })
+        } catch (e) { log('live/vr write refused (non-fatal):', e.message) }
+      }
+
+      function teardown() {
+        if (pc) { pc.onicecandidate = null; pc.close(); log('tore down peer of', current) }
+        pc = null
+        bufferedReactCandidates = []
+      }
+
+      async function startNegotiation(negotiationId) {
+        teardown()
+        current = negotiationId
+        $('neg').textContent = negotiationId.slice(0, 8)
+        log('REQUEST', negotiationId.slice(0, 8), '→ new peer')
+
+        // Exactly the contract's ICE config. Never TURN.
+        pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] })
+        const mine = pc
+        const transceiver = mine.addTransceiver(track, { direction: 'sendonly', streams: [source] })
+
+        // Codec preference expressed in the OFFER's ordering: H.264 first, VP8 fallback.
+        const caps = RTCRtpSender.getCapabilities('video')
+        if (caps && transceiver.setCodecPreferences) {
+          const h264 = caps.codecs.filter((c) => c.mimeType === 'video/H264')
+          const vp8 = caps.codecs.filter((c) => c.mimeType === 'video/VP8')
+          const rest = caps.codecs.filter((c) => c.mimeType !== 'video/H264' && c.mimeType !== 'video/VP8')
+          transceiver.setCodecPreferences([...h264, ...vp8, ...rest])
+        }
+
+        mine.onicecandidate = (e) => {
+          if (!e.candidate || current !== negotiationId) return
+          push(ref(db, `${base}/vrCandidates`), {
+            negotiationId,
+            candidate: e.candidate.candidate,
+            sdpMid: e.candidate.sdpMid,
+            sdpMLineIndex: e.candidate.sdpMLineIndex
+          }).catch((err) => log('vrCandidates push refused:', err.message))
+        }
+        mine.onconnectionstatechange = () => {
+          if (pc !== mine) return
+          $('conn').textContent = mine.connectionState
+          log('connectionState', mine.connectionState)
+          publishVr(mine.connectionState === 'connected')
+        }
+        mine.oniceconnectionstatechange = () => { if (pc === mine) $('ice').textContent = mine.iceConnectionState }
+
+        const offer = await mine.createOffer()
+        await mine.setLocalDescription(offer)
+        if (current !== negotiationId) return
+        await set(ref(db, `${base}/offer`), { negotiationId, sdp: offer.sdp, at: serverTimestamp() })
+        offers++; $('offers').textContent = offers
+        log('OFFER written for', negotiationId.slice(0, 8))
+      }
+
+      function listen() {
+        onValue(ref(db, `${base}/request`), (snap) => {
+          const v = snap.val()
+          if (!v || typeof v.negotiationId !== 'string') return
+          if (v.negotiationId === lastRequestId) return
+          lastRequestId = v.negotiationId
+          startNegotiation(v.negotiationId).catch((e) => log('negotiation failed:', e.message))
+        }, (e) => log('request listener refused:', e.message))
+
+        onValue(ref(db, `${base}/answer`), async (snap) => {
+          const v = snap.val()
+          if (!v || v.negotiationId !== current) { if (v) log('ignored answer of', String(v.negotiationId).slice(0, 8)); return }
+          answersSeen[v.negotiationId] = (answersSeen[v.negotiationId] ?? 0) + 1
+          if (answersSeen[v.negotiationId] > 1) { log('DUPLICATE ANSWER for', v.negotiationId.slice(0, 8), '— ignored'); return }
+          if (!pc || pc.signalingState !== 'have-local-offer') { log('answer arrived in state', pc?.signalingState); return }
+          await pc.setRemoteDescription({ type: 'answer', sdp: v.sdp })
+          answers++; $('answers').textContent = answers
+          log('ANSWER applied for', v.negotiationId.slice(0, 8), `(flushing ${bufferedReactCandidates.length} buffered)`)
+          for (const c of bufferedReactCandidates) await pc.addIceCandidate(c).catch((e) => log('bad candidate', e.message))
+          bufferedReactCandidates = []
+        }, (e) => log('answer listener refused:', e.message))
+
+        onChildAdded(ref(db, `${base}/reactCandidates`), (snap) => {
+          const v = snap.val()
+          if (!v || v.negotiationId !== current) return   // staleness rule
+          const c = { candidate: v.candidate, sdpMid: v.sdpMid ?? null, sdpMLineIndex: v.sdpMLineIndex ?? null }
+          if (!pc) return
+          if (!pc.remoteDescription) { bufferedReactCandidates.push(c); return }
+          pc.addIceCandidate(c).catch((e) => log('bad candidate', e.message))
+        }, (e) => log('reactCandidates listener refused:', e.message))
+      }
+
+      setInterval(async () => {
+        if (!pc || pc.connectionState !== 'connected') return
+        const stats = await pc.getStats()
+        let pairId = null, localId = null, type = null
+        stats.forEach((r) => { if (r.type === 'transport' && r.selectedCandidatePairId) pairId = r.selectedCandidatePairId })
+        stats.forEach((r) => { if (r.id === pairId) localId = r.localCandidateId })
+        stats.forEach((r) => { if (r.id === localId) type = r.candidateType })
+        $('pair').textContent = type ?? '—'
+        window.__pairType = type
+      }, 2000)
+
+      onAuthStateChanged(firebaseAuth(), async (user) => {
+        if (!user) { $('who').textContent = '— not signed in (sign in on the console tab)'; return }
+        uid = user.uid
+        $('who').textContent = `— ${user.email}`
+        // The ownership mirror the webrtc rules authorise against.
+        await update(ref(db, `sessionIndex/${sessionId}`), { therapistId: uid, patientId: 'scratch-verify' })
+        log('sessionIndex registered for', sessionId, 'as', uid)
+        await publishVr(false)
+        listen()
+        log('listening on', base)
+      })
+    </script>
+  </body>
+</html>

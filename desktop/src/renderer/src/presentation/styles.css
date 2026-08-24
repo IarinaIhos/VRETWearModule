@@ -122,21 +122,35 @@ h3 { font-size: 18px; font-weight: 600; }
   font-size: 18px;
 }
 
-/* Intensity Control */
-.intensity-ctrl {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-top: 12px;
+/* Floor buttons — one per level, a direct jump anywhere in the tower. */
+.floor-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
 }
-
-.intensity-btn {
+.floor-btn {
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: var(--r-sm, 6px);
   background: transparent;
-  border: none;
   color: white;
-  font-size: 24px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 0;
   cursor: pointer;
-  padding: 0 10px;
+}
+.floor-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+/* The lit one is where the patient IS — never dimmed like the merely unavailable, even
+   though it is just as unpressable. */
+.floor-btn.current,
+.floor-btn.current:disabled {
+  background: white;
+  color: var(--blue-deep);
+  border-color: white;
+  opacity: 1;
 }
 
 /* Alerts */
@@ -220,19 +234,67 @@ h3 { font-size: 18px; font-weight: 600; }
 
 /* ---------- Patient video ---------- */
 
+/*
+ * The video is the rail's shock absorber, exactly as the placeholder it replaced was.
+ *
+ * Every other panel keeps its natural height (`flex: none` below); this one absorbs the
+ * leftover and, on a short window, is the ONLY thing that shrinks. A fixed-size video panel
+ * here once squeezed the VR controls into invisibility — the rail overflows silently because
+ * its scrollbar is hidden by design, so the fit has to be guaranteed, not hoped for.
+ */
 .video-panel {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 8px;
+  flex: 1 1 auto;
+  /* Never below its own content: a panel squeezed smaller than what it holds spills its
+     buttons under the panel beneath, which is how the Restart control once "disappeared". */
+  min-height: min-content;
+}
+.video-panel .card-head {
+  margin-bottom: 0;
+  align-items: baseline;
+  gap: 8px;
+}
+.video-panel .card-head h3 {
+  margin: 0;
+  white-space: nowrap;
+}
+.video-status {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+/* Diagnostics ride on the picture rather than taking rows of rail beneath it. */
+.video-diag {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 2;
+  padding: 3px 8px;
+  background: rgba(0, 0, 0, 0.6);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sidebar > .dash-panel:not(.video-panel) {
+  flex: none;
 }
 
 /* Black behind the picture, whatever its aspect: letterboxing reads as video, a coloured
-   surface behind a stream reads as a broken layout. Sized by the rail it sits in — the
-   charts own the main column, and the video must never push a metric off screen. */
+   surface behind a stream reads as a broken layout. 16:9 when the rail has room; squeezed,
+   it keeps a working minimum and lets object-fit letterbox the picture. */
 .video-frame {
   position: relative;
   width: 100%;
+  flex: 1;
   aspect-ratio: 16 / 9;
+  min-height: 140px;
   background: #000;
   border-radius: var(--r-md);
   overflow: hidden;
@@ -355,15 +417,12 @@ h3 { font-size: 18px; font-weight: 600; }
   font-size: 11.5px;
 }
 
-/* The intensity control is two buttons and a number — it does not need a quarter of the rail. */
+/* The headset panel earns no more rail than its controls need. */
 .dash-panel.compact {
   padding: 14px 20px;
 }
 .dash-panel.compact h3 {
   margin-bottom: 6px;
-}
-.dash-panel.compact .intensity-ctrl {
-  margin-top: 4px;
 }
 
 /* Chart cards hold their size while the line moves inside them. A card that grows with its
@@ -508,9 +567,6 @@ h3 { font-size: 18px; font-weight: 600; }
 }
 .dash-panel.compact {
   padding: 12px 18px;
-}
-.dash-panel.compact .intensity-ctrl {
-  margin-top: 0;
 }
 
 .alert-list {

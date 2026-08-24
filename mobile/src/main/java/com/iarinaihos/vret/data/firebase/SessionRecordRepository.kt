@@ -311,7 +311,15 @@ class SessionRecordRepository(
          */
         "confidence" to confidence,
         "anxietyHrv" to anxietyFromHrv,
-        "anxietyHr" to anxietyFromHr
+        "anxietyHr" to anxietyFromHr,
+        /*
+         * The gate's verdict on this window, and whether the HRV figures are a measurement or
+         * the last trusted window's, republished. A held 46.5 and a shakily measured 46.5 are
+         * different clinical facts that read identically from the values alone — this is the
+         * only place the difference survives the session.
+         */
+        "hrvQuality" to hrvQuality,
+        "hrvHeld" to hrvHeld
     ) + buildMap {
         // Absent rather than sentinel: a watch with no accelerometer must be distinguishable
         // from one that reported a perfectly still wrist.

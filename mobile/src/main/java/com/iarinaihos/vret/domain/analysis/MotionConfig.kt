@@ -112,6 +112,15 @@ data class MotionConfig(
         const val MALIK_NEIGHBOURS = 2
         const val MALIK_THRESHOLD = 0.20
 
+        /**
+         * Detection-quality floor a window must clear for its HRV figures to be believed —
+         * the SAME gate for calibration and session. Calibration medians only windows above
+         * it; a session window below it holds the last trusted figure instead of publishing.
+         * One constant on purpose: the session must never be judged against a baseline built
+         * to a stricter standard than the live figures are.
+         */
+        const val WINDOW_QUALITY_MIN = 0.5
+
         /** Alert gating: 3-of-5 persistence (~5 s at 1 Hz) and a 60 s maximum hold*/
         const val W_HRV_ALERT_MIN = 0.5
         const val ALERT_PERSIST_N = 5

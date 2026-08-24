@@ -201,27 +201,30 @@ export function VrControls({ sessionId }: { readonly sessionId: string }): JSX.E
             )}
           </div>
 
-          <div className="intensity-ctrl">
-            {/* Floor moves are offered only mid-exposure: Unity would execute a TELEPORT while
-                paused, but the therapist should not be handed the option. */}
-            <button
-              className="intensity-btn"
-              disabled={busy || vr.appState !== 'running' || vr.currentFloor <= 0}
-              onClick={() => teleport(vr.currentFloor - 1)}
-            >
-              -
-            </button>
-            <span>
+          <div>
+            {/* One button per floor, the current one lit — a direct jump to any level rather
+                than stepping through them. Offered only mid-exposure, like the stepper this
+                replaced: Unity would execute a TELEPORT while paused, but the therapist
+                should not be handed the option. */}
+            <div className="tiny muted" style={{ marginBottom: 4 }}>
               Floor {vr.currentFloor}
               {vr.inElevator ? ' · in elevator' : ''}
-            </span>
-            <button
-              className="intensity-btn"
-              disabled={busy || vr.appState !== 'running' || vr.currentFloor >= VR_MAX_FLOOR}
-              onClick={() => teleport(vr.currentFloor + 1)}
-            >
-              +
-            </button>
+            </div>
+            <div className="floor-grid">
+              {Array.from({ length: VR_MAX_FLOOR + 1 }, (_, floor) => (
+                <button
+                  key={floor}
+                  type="button"
+                  className={floor === vr.currentFloor ? 'floor-btn current' : 'floor-btn'}
+                  // The current floor is shown, not offered — teleporting to where the
+                  // patient already stands is a press that can only confuse.
+                  disabled={busy || vr.appState !== 'running' || floor === vr.currentFloor}
+                  onClick={() => teleport(floor)}
+                >
+                  {floor}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       )}

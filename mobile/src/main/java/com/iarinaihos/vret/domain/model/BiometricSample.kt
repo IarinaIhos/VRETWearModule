@@ -42,11 +42,26 @@ data class BiometricSample(
     /** Fraction of the window the sensor marked usable, 0..1. */
     val signalQuality: Float,
     /** Beats the detector found in the window. */
-    val beatCount: Int
+    val beatCount: Int,
+    /**
+     * Detection quality of this window's HRV figures, 0..1: the consistency and
+     * interval-plausibility terms multiplied — the same weight calibration gates its windows
+     * on. Motion is deliberately not in it; this measures whether the beats were readable,
+     * not whether the wrist was still.
+     */
+    val hrvQuality: Float = 1f,
+    /**
+     * True when the HRV figures are the last trusted window's, republished because this
+     * window's own failed the quality gate. A held figure must never be mistaken for a fresh
+     * measurement — the flag is what lets every consumer say so.
+     */
+    val hrvHeld: Boolean = false
 ) {
     /**
      * Whether this reading is worth acting on. Too few beats makes RMSSD unstable regardless of
-     * how clean the samples were.
+     * how clean the samples were, and a window that failed the detection-quality gate is noise
+     * wearing numbers — a sensor can report every sample usable while the dicrotic notch is
+     * being counted as a beat, which is why [signalQuality] alone once said 100% over junk.
      *
      * Deliberately unchanged by motion. This gate is about whether the *signal* was readable;
      * motion is handled by weighting instead, precisely so that a moving window still
@@ -54,7 +69,9 @@ data class BiometricSample(
      * discard the weighting exists to replace.
      */
     val isReliable: Boolean
-        get() = beatCount >= PpgBeatDetector.MIN_INTERVALS_FOR_HRV && signalQuality >= 0.6f
+        get() = beatCount >= PpgBeatDetector.MIN_INTERVALS_FOR_HRV &&
+            signalQuality >= 0.6f &&
+            hrvQuality >= com.iarinaihos.vret.domain.analysis.MotionConfig.WINDOW_QUALITY_MIN.toFloat()
 
     /** True when motion data was available for this window at all. */
     val hasMotion: Boolean get() = motionLevel != null

@@ -45,11 +45,30 @@ export interface SessionVideo {
   readonly iceConnectionState: RTCIceConnectionState | null
   /** Dev diagnostics: local candidate type of the selected pair. Must never be `relay`. */
   readonly candidatePairType: string | null
+  /**
+   * What the receiver has actually taken off the wire. Tells apart the two ways a
+   * "connected" peer shows nothing: packets arriving but not decoding (codec), or no media
+   * packets at all (the sender's encoder is not producing frames).
+   */
+  readonly inbound: InboundStats | null
+  /** Connected for a while with no track or frame: the transport is fine, the sender is not. */
+  readonly connectedWithoutFrames: boolean
   readonly error: string | null
   readonly start: () => void
   /** Attach to the `<video>` element; the hook wires srcObject and the frame watcher. */
   readonly videoRef: (element: HTMLVideoElement | null) => void
 }
+
+export interface InboundStats {
+  readonly packetsReceived: number
+  readonly framesReceived: number
+  readonly framesDecoded: number
+  readonly codec: string | null
+  readonly trackMuted: boolean | null
+}
+
+/** Connected this long with no frame means the sender, not the network, is the problem. */
+const NO_FRAMES_AFTER_CONNECT_MS = 3_000
 
 /** The WICG API Chromium ships but the TS lib may not declare; accessed structurally. */
 interface FrameCallbackCapable {
@@ -67,6 +86,8 @@ export function useSessionVideo(sessionId: string): SessionVideo {
     null
   )
   const [candidatePairType, setCandidatePairType] = useState<string | null>(null)
+  const [inbound, setInbound] = useState<InboundStats | null>(null)
+  const [connectedWithoutFrames, setConnectedWithoutFrames] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [videoElement, setVideoElement] = useState<HTMLVideoElement | null>(null)
 
@@ -80,6 +101,7 @@ export function useSessionVideo(sessionId: string): SessionVideo {
   /** Stale is only meaningful once this negotiation has shown at least one frame. */
   const seenFrameRef = useRef(false)
   const lastFrameAtRef = useRef(0)
+  const connectedAtRef = useRef<number | null>(null)
 
   const teardownPeer = useCallback((): void => {
     unsubOfferRef.current?.()
@@ -144,6 +166,9 @@ export function useSessionVideo(sessionId: string): SessionVideo {
     setConnectionState(null)
     setIceConnectionState(null)
     setCandidatePairType(null)
+    setInbound(null)
+    setConnectedWithoutFrames(false)
+    connectedAtRef.current = null
     setPhase('requesting')
 
     /*
@@ -166,12 +191,19 @@ export function useSessionVideo(sessionId: string): SessionVideo {
 
     pc.ontrack = (event) => {
       if (currentIdRef.current !== id) return
+      console.info(
+        `[video] track ${event.track.id} (${event.track.kind}, muted=${event.track.muted}) ` +
+          `for negotiation ${id.slice(0, 8)}`
+      )
       setStream(event.streams[0] ?? new MediaStream([event.track]))
     }
 
     pc.onconnectionstatechange = () => {
       if (currentIdRef.current !== id) return
       setConnectionState(pc.connectionState)
+      if (pc.connectionState === 'connected' && connectedAtRef.current === null) {
+        connectedAtRef.current = Date.now()
+      }
       if (pc.connectionState === 'failed') setPhase('failed')
     }
 
@@ -219,6 +251,13 @@ export function useSessionVideo(sessionId: string): SessionVideo {
     return () => {
       currentIdRef.current = null
       teardownPeer()
+      // Back to a blank slate, so a remount (React's dev-mode double invoke included) sees an
+      // idle panel with no negotiation and auto-starts afresh rather than a closed peer.
+      setPhase('idle')
+      setStream(null)
+      setStale(false)
+      setNegotiationId(null)
+      setConnectionState(null)
     }
   }, [sessionId, teardownPeer])
 
@@ -238,6 +277,13 @@ export function useSessionVideo(sessionId: string): SessionVideo {
     if (element === null) return
     element.srcObject = stream
     if (stream === null) return
+    // Belt and braces over the autoplay attribute: muted is set as a property too (React is
+    // known not to reflect it as an attribute), and play() is called outright — a paused
+    // element decodes nothing, which would look exactly like a sender that sends nothing.
+    element.muted = true
+    void element.play().catch((playError) => {
+      console.warn('[video] play() refused', playError)
+    })
 
     let cancelled = false
     lastFrameAtRef.current = Date.now()
@@ -294,14 +340,27 @@ export function useSessionVideo(sessionId: string): SessionVideo {
     }
   }, [videoElement, stream])
 
-  // Dev-only diagnostics: the selected candidate pair must be host or srflx. `relay` cannot
-  // happen with no TURN server configured, so seeing one is a bug by definition.
+  /*
+   * Diagnostics, always on (the panel decides what to display): the selected candidate pair
+   * — host or srflx; `relay` cannot happen with no TURN server, so seeing one is a bug by
+   * definition — and the inbound counters that say whether a silent connection is silent
+   * because nothing arrives or because what arrives will not decode.
+   */
   useEffect(() => {
-    if (!import.meta.env.DEV) return
     const timer = window.setInterval(() => {
       const pc = pcRef.current
       if (pc === null || pc.connectionState !== 'connected') return
-      void selectedPairType(pc).then((type) => setCandidatePairType(type))
+      void readDiagnostics(pc).then(({ pairType, inbound: stats }) => {
+        if (pcRef.current !== pc) return
+        setCandidatePairType(pairType)
+        setInbound(stats)
+      })
+      const connectedAt = connectedAtRef.current
+      setConnectedWithoutFrames(
+        !seenFrameRef.current &&
+          connectedAt !== null &&
+          Date.now() - connectedAt > NO_FRAMES_AFTER_CONNECT_MS
+      )
     }, DIAGNOSTICS_POLL_MS)
     return () => window.clearInterval(timer)
   }, [])
@@ -314,10 +373,57 @@ export function useSessionVideo(sessionId: string): SessionVideo {
     connectionState,
     iceConnectionState,
     candidatePairType,
+    inbound,
+    connectedWithoutFrames,
     error,
     start,
     videoRef
   }
+}
+
+async function readDiagnostics(
+  pc: RTCPeerConnection
+): Promise<{ pairType: string | null; inbound: InboundStats | null }> {
+  const stats = await pc.getStats()
+  const byId = new Map<string, Record<string, unknown>>()
+  stats.forEach((report) => {
+    const data = report as unknown as Record<string, unknown>
+    if (typeof data['id'] === 'string') byId.set(data['id'], data)
+  })
+
+  let pairType: string | null = null
+  let inbound: InboundStats | null = null
+  for (const data of byId.values()) {
+    if (data['type'] === 'transport' && typeof data['selectedCandidatePairId'] === 'string') {
+      const pair = byId.get(data['selectedCandidatePairId'])
+      const local =
+        pair !== undefined && typeof pair['localCandidateId'] === 'string'
+          ? byId.get(pair['localCandidateId'])
+          : undefined
+      if (local !== undefined && typeof local['candidateType'] === 'string') {
+        pairType = local['candidateType']
+      }
+    }
+    if (data['type'] === 'inbound-rtp' && data['kind'] === 'video') {
+      const codec =
+        typeof data['codecId'] === 'string' ? byId.get(data['codecId']) : undefined
+      inbound = {
+        packetsReceived: typeof data['packetsReceived'] === 'number' ? data['packetsReceived'] : 0,
+        framesReceived: typeof data['framesReceived'] === 'number' ? data['framesReceived'] : 0,
+        framesDecoded: typeof data['framesDecoded'] === 'number' ? data['framesDecoded'] : 0,
+        codec:
+          codec !== undefined && typeof codec['mimeType'] === 'string'
+            ? codec['mimeType'].replace('video/', '')
+            : null,
+        trackMuted: null
+      }
+    }
+  }
+  const [receiver] = pc.getReceivers()
+  if (inbound !== null && receiver !== undefined) {
+    inbound = { ...inbound, trackMuted: receiver.track.muted }
+  }
+  return { pairType, inbound }
 }
 
 async function framesDecoded(pc: RTCPeerConnection): Promise<number | null> {
@@ -332,28 +438,3 @@ async function framesDecoded(pc: RTCPeerConnection): Promise<number | null> {
   return frames
 }
 
-async function selectedPairType(pc: RTCPeerConnection): Promise<string | null> {
-  const stats = await pc.getStats()
-  let pairId: string | null = null
-  stats.forEach((report) => {
-    const data = report as { type?: string; selectedCandidatePairId?: string }
-    if (data.type === 'transport' && typeof data.selectedCandidatePairId === 'string') {
-      pairId = data.selectedCandidatePairId
-    }
-  })
-  let localCandidateId: string | null = null
-  stats.forEach((report) => {
-    const data = report as { id?: string; localCandidateId?: string }
-    if (pairId !== null && data.id === pairId) {
-      localCandidateId = data.localCandidateId ?? null
-    }
-  })
-  let type: string | null = null
-  stats.forEach((report) => {
-    const data = report as { id?: string; candidateType?: string }
-    if (localCandidateId !== null && data.id === localCandidateId) {
-      type = data.candidateType ?? null
-    }
-  })
-  return type
-}

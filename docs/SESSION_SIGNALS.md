@@ -138,7 +138,15 @@ produced them, and doubles the roll-off.
   so a residual filter edge transient or a movement spike cannot set the bar above every real
   pulse. If the reference is ≤ 0, no peaks.
 - A candidate must exceed the threshold, be a local maximum, and be marked usable.
-- Refractory period 300 ms (200 bpm ceiling). Within it, the larger of the two candidates wins.
+- **Refractory period — baseline-derived during a session.** Within it, the larger of the two
+  candidates wins. The default is 300 ms (200 bpm ceiling), and calibration uses it because no
+  baseline exists yet. A session derives it from the patient's own resting rhythm instead:
+  `refractoryFromBaseline(baselineMeanRR) = clamp(baselineMeanRR / 2, 300, 400) ms`. The
+  band-pass attenuates the dicrotic notch but does not remove it, and at a slow resting rate
+  (RR ≈ 900 ms) the notch trails the systolic peak by ~350–450 ms — outside a fixed 300 ms
+  refractory, so every beat counted twice pinned session RMSSD near 100 ms regardless of the
+  patient. Half the calibrated beat period keeps the notch inside the dead zone; the 400 ms
+  ceiling keeps genuine beats detectable up to 150 bpm when the rate rises under exposure.
 
 **6. Sub-sample refinement.** A parabola is fitted through each peak and its two neighbours, and
 its vertex taken as the true peak position, with the offset clamped to ±0.5 samples.
@@ -160,6 +168,15 @@ computed from the *refined* fractional positions.
 **8. Plausibility filter.** `BeatPlausibility` keeps only `300 ms ≤ RR ≤ 2000 ms` (200–30 bpm).
 Anything outside is an artefact — movement, lost optical contact, or a missed beat — and a
 single spurious interval swamps RMSSD.
+
+**9. Artefact filter (Malik's rule).** `MalikFilter` rejects any interval more than 20 % away
+from the median of its four nearest neighbours. Rejected intervals are dropped, never
+interpolated, and the series remembers where the holes are (`RrSeries` segments) so no
+successive difference is ever taken across a gap. This catches isolated artefacts that pass
+the absolute bounds — a missed beat read as one double-length interval, a single spurious
+peak. What it cannot catch is *systematic* double-detection, where the corrupted intervals
+outnumber the real ones and drag the local median with them; that failure mode is closed by
+the baseline-derived refractory (step 5) and, as a last line, the session quality gate (§6).
 
 ---
 
@@ -188,17 +205,42 @@ patients.
 `sdnn` and `meanRr` are computed, streamed and stored, but **are not alert metrics** — nothing
 thresholds on them. They exist for the report and for post-hoc analysis.
 
+**The published session RMSSD is not the raw window figure.** It is the median of the last 5
+windows that passed the quality gate (§6) — the session-time counterpart of the median
+calibration takes across its own windows, at the cost of ~5 s of latency on RMSSD only. The
+anxiety estimator is fed this same gated figure, so the estimate and the chart can never
+disagree about what the HRV value was.
+
 ---
 
-## 6. Reliability
+## 6. Reliability and the session quality gate
 
 ```
-isReliable = beatCount ≥ 5 && signalQuality ≥ 0.6
+isReliable = beatCount ≥ 5 && signalQuality ≥ 0.6 && hrvQuality ≥ 0.5
 ```
 
-(`MIN_INTERVALS_FOR_HRV = 5`.) `beatCount` on the stored sample is the number of **plausible
+(`MIN_INTERVALS_FOR_HRV = 5`.) `beatCount` on the stored sample is the number of **surviving
 intervals**, not raw peaks. RMSSD over fewer than five intervals is too unstable to act on,
 regardless of how clean the samples were.
+
+`hrvQuality` is the detection-quality weight: the beat-count consistency term multiplied by
+the interval-plausibility term (the RMSSD/SDNN ratio, whose value near 2 is the fingerprint of
+peak/notch alternation). Motion is deliberately **not** in it — this gate is about whether the
+beats were readable, not whether the wrist was still; motion is handled by weighting so a
+moving window still contributes. The threshold is `MotionConfig.WINDOW_QUALITY_MIN = 0.5`, and
+it is **the same constant calibration gates its windows on** — one standard on purpose, so
+live figures are never judged against a baseline built to a stricter ruler than they were.
+Before this gate existed, `signalQuality` could read 100 % over systematic double-detection
+(the sensor approves every sample; it knows nothing about beats), which is how a session once
+reported "mean quality 100 %" while RMSSD was pinned at ~100 ms of pure artefact.
+
+**Hold semantics.** A window that fails the gate does not publish its own HRV figures. The
+last gate-passing window's `rmssd`/`sdnn`/`pnn50`/`meanRr` are republished instead, flagged
+`hrvHeld = true` — junk never reaches the screen, and a held figure is never dressed up as a
+fresh measurement. If nothing has passed the gate yet this session, the raw figures go out but
+are marked unreliable by their own low `hrvQuality`. Held windows are unreliable by
+construction (their `hrvQuality` is the failing window's), so they cannot fire alerts and are
+excluded from summary statistics.
 
 An unreliable reading is still computed, still emitted, still charted and still stored — but it
 does not move alert state and it is excluded from every summary statistic.
@@ -211,13 +253,23 @@ does not move alert state and it is excluded from every summary statistic.
 
 ```
 timestampMs     window end (snapshot.endMs), not wall-clock now
-hr, rmssd, pnn50, sdnn, meanRr
+hr, rmssd, pnn50, sdnn, meanRr   — the HRV four are the gated/held figures, not raw (§6);
+                                   rmssd is additionally the 5-window median (§5)
 anxietyIndex    0..1
 alertLevel      worst level active across all metrics at this instant
 signalQuality   0..1, fraction of window the sensor approved
-beatCount       plausible intervals in the window
-isReliable      derived, see above
+beatCount       surviving intervals in the window
+hrvQuality      0..1 detection-quality weight this window earned (§6)
+hrvHeld         true when the HRV figures are a republished trusted window's, not this one's
+isReliable      derived, see §6
 ```
+
+`hrvQuality` and `hrvHeld` are stored in the Firestore chunk record — a held 46.5 and a
+shakily measured 46.5 are different clinical facts that read identically from the values
+alone, and the chunk is the only place the difference survives the session. The RTDB live
+payload does not carry them yet; live, their effect reaches the console through `reliable`
+and `confidence`. Adding them there (and a "held" treatment in the console UI) is an open
+follow-up.
 
 ---
 
@@ -300,9 +352,12 @@ about half a window after it begins and persists about a window after it ends.
 
 **Autocorrelation.** See §3 — one independent observation per ~30 s, not per second.
 
-**No motion channel.** Nothing distinguishes sympathetic arousal from physical movement.
-Movement corrupts PPG and is partly caught by `GREEN_STATUS` and the plausibility filter, but a
-patient shifting in a chair and a patient becoming anxious are not separated by any signal here.
+**Motion is a confidence signal, not a second measurement.** The accelerometer channel (added
+with the motion-aware release) weights how much each window's HRV and HR are believed, matches
+readings against activity-matched baselines, and lets the cadence filter strip step-locked
+intervals — but it does not measure arousal. A patient walking calmly and a patient walking
+anxiously present the same motion level; only the (motion-degraded) cardiac signal separates
+them, with correspondingly reduced confidence.
 
 **Wrist PPG HRV is not ECG HRV.** Pulse arrival time varies with vascular tone, adding jitter
 that inflates short-term variability measures. Absolute RMSSD values are not comparable with

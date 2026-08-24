@@ -1,0 +1,724 @@
+\chapter{Detailed Design and Implementation}\label{chap:implementation}
+
+\section{Use Case Specifications}
+\subsection{Use Case Diagram}
+Figure~\ref{fig:usecase} shows the use cases of the system. The therapist is the sole primary actor and the only user holding an account; the patient appears as an actor but performs no action beyond wearing the devices (\reqNFR{nfr2}). All four applications belong to the product, so the internal boundaries separate the applications from one another rather than the system from its environment.
+
+Three relationships warrant comment. Calibration is a use case in its own right rather than a step of conducting a session: the therapist may repeat it independently, and a session cannot begin until it has succeeded, a dependency expressed as a precondition. The capture of a movement baseline extends calibration and is optional. Responding to an alert extends the monitoring of a live session at the point at which an alert is raised. The binding of the phone to a session does not appear as a use case, since the phone attaches itself once the therapist creates the session; the linking of the headset does, because a headset belongs to a treatment room rather than to a therapist's account and must be identified deliberately.
+
+\begin{figure}[p]
+\centering
+\includegraphics[height=0.9\textheight,keepaspectratio]{Figures/use_case_diagram.png}
+\caption{Use case diagram of the system.}
+\label{fig:usecase}
+\end{figure}
+
+\clearpage
+
+\subsection{Specifications}
+Each use case is specified below by its goal, the interests it serves, its pre- and postconditions, and the scenarios by which it succeeds or fails. The mechanisms by which the components realise these scenarios are described in the flow diagram of Section~\ref{subsec:flow} and in the implementation sections that follow.
+
+\begin{enumerate}
+
+\item \textbf{Calibrate Patient}\label{uc:calibrate}
+  \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.4em]
+  \item \textbf{Brief Description.} The therapist establishes the physiological baseline against which the patient's arousal is judged during subsequent sessions. The system records two minutes of photoplethysmography while the patient sits at rest and computes the resting cardiac measures. The baseline is specific to the patient and is a precondition of conducting a session.
+  \item \textbf{Primary Actor.} The therapist.
+  \item \textbf{Stakeholders and Interests.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Therapist.} A valid baseline obtained quickly, and a plain statement when a recording has failed.
+    \item \textit{Patient.} A brief procedure requiring nothing beyond sitting still, and arousal judged against their own physiology rather than a population norm.
+    \item \textit{Clinical service.} An auditable record of the reference against which each session was interpreted.
+    \end{itemize}
+  \item \textbf{References.} \reqFR{fr4}, \reqFR{fr5}, \reqFR{fr6}; \reqNFR{nfr5}, \reqNFR{nfr8}, \reqNFR{nfr10}, \reqNFR{nfr16}.
+  \item \textbf{Preconditions.} The therapist is authenticated; a session exists and the relay phone has attached itself to it; the watch is worn and reachable.
+  \item \textbf{Postconditions.} A baseline comprising the resting cardiac measures and the motion characteristics of the still wrist is stored with the session; the alert thresholds and motion-trust parameters are derived from it; the session may be started.
+  \item \textbf{Success Scenario.} The therapist begins calibration and seats the patient at rest. The system records for two minutes while the console displays the remaining time, analyses the recording in windows, validates that enough plausible cardiac intervals were obtained and that the resulting measures are physiologically consistent, and computes the baseline as the median over those windows. The console reports the session as calibrated.
+  \item \textbf{Alternative Scenarios.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Recording stopped early.} The partial recording is discarded and the session returns to its uncalibrated state.
+    \item \textit{Validation fails.} No baseline is stored; the reason is stated and the session remains uncalibrated.
+    \item \textit{Phone unreachable.} The instruction is not acknowledged within the permitted interval; the device is reported as unreachable and no recording begins.
+    \end{itemize}
+  \item \textbf{Extension Points.} \textit{Movement baseline}: see use case~\ref{uc:movement}.
+  \item \textbf{Special Requirements.} An inconsistent baseline is rejected rather than stored (\reqNFR{nfr8}); instructions to the phone are bounded in time (\reqNFR{nfr5}); parameters derived from the baseline are fixed for the session that follows (\reqNFR{nfr10}).
+  \item \textbf{Technology and Data Variation List.} Later stages consume cardiac intervals and are indifferent to their origin; an electrocardiogram source is possible on hardware that exposes one.
+  \end{itemize}
+
+\item \textbf{Capture Movement Baseline}\label{uc:movement}
+  \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.4em]
+  \item \textbf{Brief Description.} The therapist establishes a second baseline while the patient stands or walks calmly, so that arousal during an exposure involving movement is judged against a reference obtained under comparable conditions. It extends use case~\ref{uc:calibrate}; sessions in which the patient remains seated proceed without it.
+  \item \textbf{Primary Actor.} The therapist.
+  \item \textbf{Stakeholders and Interests.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Therapist.} A reference that prevents the physiological effect of standing from being read as anxiety.
+    \item \textit{Patient.} Not to be reported as distressed for having risen from a chair.
+    \item \textit{Clinical service.} A record of the conditions under which the reference was obtained.
+    \end{itemize}
+  \item \textbf{References.} \reqFR{fr5}, \reqFR{fr6}; \reqNFR{nfr4}, \reqNFR{nfr10}.
+  \item \textbf{Preconditions.} A resting baseline exists and the session is calibrated.
+  \item \textbf{Postconditions.} A movement baseline is stored alongside the resting baseline, together with the motion level at which it was obtained, and the motion-trust parameters are derived from the two. Failure leaves the resting baseline intact.
+  \item \textbf{Success Scenario.} The therapist begins the movement calibration and guides the patient to stand or walk calmly with the watch arm relaxed. The system records for the same duration as the resting calibration, analyses and validates the recording in the same manner, and stores the result as the movement baseline. The console reports both baselines and the difference between them.
+  \item \textbf{Alternative Scenarios.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Validation fails.} No movement baseline is stored and the reason is reported; the session remains calibrated on the resting baseline and may be started.
+    \item \textit{Recording stopped early.} The partial recording is discarded; the resting baseline is unaffected.
+    \end{itemize}
+  \item \textbf{Special Requirements.} Failure of this use case shall never invalidate the resting baseline or prevent a session (\reqNFR{nfr4}).
+  \item \textbf{Technology and Data Variation List.} The movement condition is chosen by the therapist to resemble the exposure that will follow.
+  \end{itemize}
+
+\item \textbf{Conduct Exposure Session}\label{uc:session}
+  \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.4em]
+  \item \textbf{Brief Description.} The therapist conducts an exposure from the console, controlling the session lifecycle, namely start, suspension, resumption, and conclusion, while the patient wears the devices. The observation of the patient's state and the control of the virtual environment are separate use cases performed concurrently.
+  \item \textbf{Primary Actor.} The therapist.
+  \item \textbf{Stakeholders and Interests.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Therapist.} To govern the exposure without handling the patient's devices, and to be able to suspend or end it at once.
+    \item \textit{Patient.} An exposure that can be halted immediately.
+    \item \textit{Clinical service.} A complete and permanent record of what took place.
+    \end{itemize}
+  \item \textbf{References.} \reqFR{fr7}, \reqFR{fr8}, \reqFR{fr9}, \reqFR{fr10}, \reqFR{fr11}, \reqFR{fr16}; \reqNFR{nfr3}, \reqNFR{nfr7}, \reqNFR{nfr10}.
+  \item \textbf{Preconditions.} A valid baseline exists; the relay phone is attached to the session and reports itself as available.
+  \item \textbf{Postconditions.} The session is concluded and its complete record is stored: the readings with their confidence and motion values, the alerts, the baselines, the notes, and the summary. The console offers the session's report.
+  \item \textbf{Success Scenario.} The therapist starts the session, whereupon the system begins analysing the patient's signals and displaying the results. The therapist conducts the exposure, suspending and resuming it as the treatment requires, and concludes it. The system stops the analysis, produces the summary, and makes the report available.
+  \item \textbf{Alternative Scenarios.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Device unreachable at start.} The phone or watch is reported as unavailable, with the reason, and the session does not start.
+    \item \textit{Connection lost during the session.} The console reports the device as absent and continues to display the last trustworthy estimate, marked as held. The session may be resumed when the connection returns, or stopped.
+    \item \textit{Therapist signs out with a session running.} The system warns that the phone continues to record and requires confirmation.
+    \end{itemize}
+  \item \textbf{Special Requirements.} Controls that would navigate away from a running session are disabled, with the reason stated (\reqNFR{nfr1}); the interpretive parameters are fixed for the duration of the session (\reqNFR{nfr10}); no failure shall be indistinguishable from success (\reqNFR{nfr3}).
+  \item \textbf{Technology and Data Variation List.} A session may be conducted with or without a headset attached.
+  \end{itemize}
+
+\item \textbf{Monitor Live Session}\label{uc:monitor}
+  \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.4em]
+  \item \textbf{Brief Description.} The therapist observes the patient's physiological state while the exposure proceeds. The system presents the measured values together with the patient's baseline and the confidence attached to each estimate.
+  \item \textbf{Primary Actor.} The therapist.
+  \item \textbf{Stakeholders and Interests.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Therapist.} To see the patient's arousal as it develops, and to know when the measurement cannot be relied upon.
+    \item \textit{Patient.} That apparent distress arising from movement should not be presented as fear.
+    \item \textit{Clinical service.} That what the therapist saw should be recoverable afterwards.
+    \end{itemize}
+  \item \textbf{References.} \reqFR{fr12}, \reqFR{fr13}; \reqNFR{nfr8}, \reqNFR{nfr11}.
+  \item \textbf{Preconditions.} A session is running.
+  \item \textbf{Postconditions.} The readings observed during the session are persisted with their confidence and motion values.
+  \item \textbf{Success Scenario.} The system presents, once per second, the heart rate, the heart-rate-variability measures, and the combined anxiety index, each against the patient's baseline, together with the photoplethysmography waveform and the measured wrist motion. The therapist interprets these in the light of the confidence the system reports.
+  \item \textbf{Alternative Scenarios.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Measurement of reduced confidence.} The estimate is displayed together with its reduced confidence.
+    \item \textit{Measurement unusable.} The last trustworthy estimate is displayed, marked as held; no value is invented.
+    \item \textit{Readings cease to arrive.} The console reports the interruption and holds the last trustworthy estimate, marked as such.
+    \end{itemize}
+  \item \textbf{Extension Points.} \textit{Alert raised}: see use case~\ref{uc:alert}.
+  \item \textbf{Special Requirements.} Uncertainty shall be displayed rather than concealed, and no missing measurement shall be interpolated (\reqNFR{nfr8}).
+  \item \textbf{Technology and Data Variation List.} None.
+  \end{itemize}
+
+\item \textbf{Respond to Alert}\label{uc:alert}
+  \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.4em]
+  \item \textbf{Brief Description.} The therapist reacts when the system reports that the patient's arousal has remained elevated. It extends use case~\ref{uc:monitor} at the point at which an alert is raised. The system proposes a course of action proportionate to the severity but takes none itself.
+  \item \textbf{Primary Actor.} The therapist.
+  \item \textbf{Stakeholders and Interests.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Therapist.} To be told of sustained arousal promptly, and not spuriously.
+    \item \textit{Patient.} That genuine distress is noticed and the exposure is not interrupted needlessly.
+    \item \textit{Clinical service.} A record of each alert and of the response.
+    \end{itemize}
+  \item \textbf{References.} \reqFR{fr14}; \reqNFR{nfr7}, \reqNFR{nfr9}, \reqNFR{nfr12}.
+  \item \textbf{Preconditions.} A session is running and the system has raised an alert.
+  \item \textbf{Postconditions.} The alert, its severity, and whether it was measured or held are recorded with the session, together with any action taken.
+  \item \textbf{Success Scenario.} The system raises an alert with a suggested action proportionate to its severity: reducing the intensity of the exposure, suspending it, or ending it. The therapist judges the alert in the light of the patient's visible state and acts through the exposure controls or through the action offered with the alert.
+  \item \textbf{Alternative Scenarios.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Therapist takes no action.} The alert remains recorded and the session continues; the system does not act of its own accord.
+    \item \textit{Confidence falls while an alert stands.} The alert continues to be presented rather than withdrawn: a spike that began before the patient moved must survive the movement.
+    \end{itemize}
+  \item \textbf{Special Requirements.} The system shall never act upon the patient of its own accord (\reqNFR{nfr7}); it shall neither raise nor escalate an alert upon readings that cannot be attributed to arousal, nor clear a standing alert upon such readings (\reqNFR{nfr9}); the latency of alerting is bounded and known (\reqNFR{nfr12}).
+  \item \textbf{Technology and Data Variation List.} None.
+  \end{itemize}
+
+\item \textbf{Control Virtual-Reality Stimulus}\label{uc:vr}
+  \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.4em]
+  \item \textbf{Brief Description.} The therapist governs the virtual environment: its playback, and its intensity, which is regulated by the patient's position within the environment.
+  \item \textbf{Primary Actor.} The therapist.
+  \item \textbf{Stakeholders and Interests.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Therapist.} To grade the exposure in real time and to know what the patient is actually experiencing.
+    \item \textit{Patient.} That the environment changes only as the therapist intends, never in response to a stale instruction.
+    \item \textit{Clinical service.} A record of the intensity at which the exposure was conducted.
+    \end{itemize}
+  \item \textbf{References.} \reqFR{fr18}, \reqFR{fr19}, \reqFR{fr20}; \reqNFR{nfr3}, \reqNFR{nfr18}.
+  \item \textbf{Preconditions.} A session is running and a headset has been linked to it by its device identifier.
+  \item \textbf{Postconditions.} The scene state and the patient's position are as last commanded, or the therapist has been informed that a command was not carried out.
+  \item \textbf{Success Scenario.} The therapist links the headset, starts the exposure scene, and thereafter suspends, resumes, or ends it as the treatment requires. Intensity is adjusted by moving the patient to a chosen floor of the environment, within its bounds. The console displays the state the headset reports of itself: scene state, current floor, battery level, and presence.
+  \item \textbf{Alternative Scenarios.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Headset refuses a stale command.} A command reaching the headset more than a minute after it was issued is refused; the refusal is reported and the command is not retried.
+    \item \textit{Headset unreachable.} The console reports the headset as absent and its controls are unavailable, with the reason stated.
+    \item \textit{Command inapplicable to the current state.} Controls that do not apply to the scene's present state are not offered.
+    \end{itemize}
+  \item \textbf{Special Requirements.} The console shows what the headset reports rather than what was commanded (\reqNFR{nfr8}); refused commands are reported and never retried silently (\reqFR{fr20}).
+  \item \textbf{Technology and Data Variation List.} A session may proceed without a headset, in which case this use case does not occur.
+  \end{itemize}
+
+\item \textbf{Manage Patients}\label{uc:patients}
+  \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.4em]
+  \item \textbf{Brief Description.} The therapist creates and consults the records of the patients under treatment. A record carries the clinical context of the treatment and, separately, the information by which the patient may be identified.
+  \item \textbf{Primary Actor.} The therapist.
+  \item \textbf{Stakeholders and Interests.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Therapist.} To record and retrieve the clinical context of a patient's treatment.
+    \item \textit{Patient.} That their identity is disclosed only when needed.
+    \item \textit{Clinical service.} Compliance with the obligations attaching to health data.
+    \end{itemize}
+  \item \textbf{References.} \reqFR{fr2}, \reqFR{fr3}; \reqNFR{nfr13}, \reqNFR{nfr19}.
+  \item \textbf{Preconditions.} The therapist is authenticated.
+  \item \textbf{Postconditions.} The patient record is stored, with identifying information held separately from clinical information.
+  \item \textbf{Success Scenario.} The therapist creates a patient record, entering the clinical context and, if required, the identifying information. Thereafter the therapist opens the record to consult its clinical content, to reveal the patient's identity when necessary, to add notes, or to begin a session.
+  \item \textbf{Alternative Scenarios.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Identity not supplied.} The record is created with clinical content alone and remains usable.
+    \item \textit{Clinical record stored but identity not.} The partial failure is reported explicitly.
+    \end{itemize}
+  \item \textbf{Special Requirements.} Identifying data is retrieved only upon explicit request and is not transferred by the ordinary clinical workflows (\reqNFR{nfr19}); a therapist cannot read the patients of another (\reqNFR{nfr13}).
+  \item \textbf{Technology and Data Variation List.} None.
+  \end{itemize}
+
+\item \textbf{Add Clinical Notes}\label{uc:notes}
+  \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.4em]
+  \item \textbf{Brief Description.} The therapist records clinical observations against a patient or against a session. Notes taken during a session are stamped with its elapsed time, so that an observation may afterwards be read against the physiological record of the same moment.
+  \item \textbf{Primary Actor.} The therapist.
+  \item \textbf{Stakeholders and Interests.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Therapist.} To record an observation at the moment it is made, without interrupting the exposure.
+    \item \textit{Clinical service.} That observations survive even if a session ends abruptly.
+    \end{itemize}
+  \item \textbf{References.} \reqFR{fr17}; \reqNFR{nfr6}.
+  \item \textbf{Preconditions.} The therapist is authenticated and a patient record or a session is open.
+  \item \textbf{Postconditions.} The note is stored, stamped with the time at which it was made.
+  \item \textbf{Success Scenario.} The therapist writes a note against a patient or a session. A note written during a session is stamped with the session's elapsed time, otherwise with the time of day. The note is stored as it is written rather than held until the session concludes.
+  \item \textbf{Alternative Scenarios.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Connection unavailable.} The note is queued locally and delivered upon reconnection.
+    \end{itemize}
+  \item \textbf{Special Requirements.} Notes are persisted at the moment of entry (\reqNFR{nfr6}).
+  \item \textbf{Technology and Data Variation List.} None.
+  \end{itemize}
+
+\item \textbf{Review Records}\label{uc:review}
+  \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.4em]
+  \item \textbf{Brief Description.} The therapist examines what took place during a past session and compares the sessions of a patient over the course of treatment. The report presents the physiological record together with the alerts and notes of the session.
+  \item \textbf{Primary Actor.} The therapist.
+  \item \textbf{Stakeholders and Interests.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Therapist.} To judge how the patient responded and whether the treatment is progressing.
+    \item \textit{Patient.} A faithful account of their treatment.
+    \item \textit{Clinical service.} An auditable record of each session.
+    \end{itemize}
+  \item \textbf{References.} \reqFR{fr16}, \reqFR{fr17}.
+  \item \textbf{Preconditions.} The therapist is authenticated and at least one session has been concluded for the patient.
+  \item \textbf{Postconditions.} None, save that a note may be added.
+  \item \textbf{Success Scenario.} The therapist opens the report of a concluded session and examines the course of the patient's arousal against the baseline, the alerts and whether each was measured or held, the notes, and the summary. The therapist may add a note and may consult the patient's other sessions for comparison.
+  \item \textbf{Alternative Scenarios.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Session without a stored baseline.} The report presents the readings without a reference and states that no baseline was established.
+    \end{itemize}
+  \item \textbf{Special Requirements.} The report distinguishes measured values and alerts from held ones (\reqNFR{nfr8}).
+  \item \textbf{Technology and Data Variation List.} None.
+  \end{itemize}
+
+\item \textbf{Authenticate}\label{uc:auth}
+  \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.4em]
+  \item \textbf{Brief Description.} The therapist gains access to the system. Therapists are the only holders of accounts; patients neither authenticate nor operate any part of the system. This use case precedes every other.
+  \item \textbf{Primary Actor.} The therapist.
+  \item \textbf{Stakeholders and Interests.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Therapist.} Access to their own patients and sessions, and to no others.
+    \item \textit{Patient.} That their clinical data is reachable only by the therapist treating them.
+    \item \textit{Clinical service.} Enforceable separation between the records of different therapists.
+    \end{itemize}
+  \item \textbf{References.} \reqFR{fr1}; \reqNFR{nfr13}.
+  \item \textbf{Preconditions.} The therapist holds an account.
+  \item \textbf{Postconditions.} The therapist is authenticated and the console presents that therapist's patients alone.
+  \item \textbf{Success Scenario.} The therapist supplies an electronic mail address and password; the system authenticates the therapist and presents their patients.
+  \item \textbf{Alternative Scenarios.}
+    \begin{itemize}[label={},leftmargin=0.0em,itemsep=0.2em]
+    \item \textit{Credentials not accepted.} The failure is reported and access is not granted.
+    \item \textit{Sign-out with a session running.} The system warns that the relay phone continues to record and requires confirmation.
+    \end{itemize}
+  \item \textbf{Special Requirements.} Authorisation is enforced within the data stores themselves, so that a modified client cannot reach another therapist's data (\reqNFR{nfr13}).
+  \item \textbf{Technology and Data Variation List.} None.
+  \end{itemize}
+
+\end{enumerate}
+
+\subsection{Flow Diagram}\label{subsec:flow}
+Figure~\ref{fig:flowdiagram} presents the flow of events for \textit{Conduct Exposure Session}, the use case with the most decisions and the one whose progression governs the others: calibration precedes it, and monitoring and stimulus control occur within it. The flow begins once the therapist has opened a session and ends when its record has been stored.
+
+Three decisions govern its course. The first establishes whether a valid baseline exists and returns the flow to calibration when it does not; a calibration that fails validation is repeated rather than accepted. The second is the loop within which the exposure is conducted: the system analyses the signal, presents the result, and raises an alert when the estimated arousal remains elevated, while the therapist adjusts or suspends the exposure. The third establishes whether the therapist has concluded the session and returns the flow to the loop otherwise.
+
+Two properties of the design are visible in the flow. An alert neither terminates nor alters the exposure: it returns to the therapist, who decides (\reqNFR{nfr7}). And the loss of a device does not end the session: the console reports the device as absent and holds the last trustworthy estimate, so that the exposure may resume when the device returns.
+
+\begin{figure}[p]
+\centering
+\includegraphics[height=0.9\textheight,keepaspectratio]{Figures/flow_diagram.png}
+\caption{Flow of events for the use case \textit{Conduct Exposure Session}.}
+\label{fig:flowdiagram}
+\end{figure}
+
+\clearpage
+
+\section{Conceptual Architecture}\label{sec:conceptual}
+This section describes how the architecture of Chapter~\ref{chap:analysis} is realised: the components, the stores that mediate between them, and the flows that connect them. Figure~\ref{fig:architecture} shows the resulting arrangement.
+
+\subsection{Components}
+The \textit{therapist console} is the only component operated by a person. It owns the clinical workflow: patient records, calibration, the session lifecycle, live observation, stimulus control, and reports. It writes intent and reads state; it computes no physiology and authors no biometric data.
+
+The \textit{relay phone} is the computational centre and is operated by nobody. Within a single process it serves as the watch's sole connection to the rest of the system, executes the signal-processing pipeline of Chapter~\ref{chap:analysis}, and is the only component that writes physiological data anywhere. It follows the console's intent by observing the binding pointer and the command node, not through its own interface.
+
+The \textit{sensor watch} is a thin acquisition transport. It samples photoplethysmography and acceleration at a nominal 25 measurements per second, timestamps each batch on its own clock, and streams them to the phone; the effective rate is derived from those timestamps rather than assumed. It performs no analysis, holds no credentials, has no network access, and presents the patient only a read-only display of the session state.
+
+The \textit{virtual-reality headset} provides the exposure environment, in which the patient's floor within a virtual tower constitutes the intensity of the stimulus. It is an active peer: it attaches itself to sessions, refuses stale commands, discards duplicates upon restart, and reports its own state continuously.
+
+The \textit{data layer} is the sole meeting point. No two of the console, the phone, and the headset address one another directly, and the watch does not reach the data layer at all. Any component may restart, join late, or disappear without leaving a peer holding a broken connection.
+
+\subsection{The Two-Store Backbone}
+The data layer comprises two stores with disjoint responsibilities, divided by how long the data must last.
+
+The document store holds the durable clinical record: therapists, patients with identifying information in a separate subcollection, sessions with their baselines and summaries, the batched sample history, alerts, and notes. It was chosen for its query facilities and the expressiveness of its security rules. It also carries the binding mechanism: the pointer identifying a therapist's active session is an ordinary document field that the console writes and the phone observes, which is how a device that nobody touches is directed to a session.
+
+The real-time store holds only data whose value expires within seconds: the live channel carrying one reading per second, overwritten in place so that bandwidth is constant in the length of the session and a console joining late synchronises immediately; the command node; the presence of each device, recorded by the server itself upon disconnection, so that a failed device cannot report its own availability; the pointer attaching a headset to a session; and a small mirror of ownership, which exists only because the real-time store's rules cannot consult the document store.
+
+\subsection{Principal Interactions}
+Six interactions account for the behaviour of the system; Table~\ref{tab:rw-matrix} summarises the resulting read and write responsibilities.
+
+\textit{Binding.} The console creates the session document and sets a pointer in the therapist's record; the phone observes the pointer, retrieves the patient reference from the document it names, and attaches itself without further instruction.
+
+\textit{Commands.} Commands are placed in a single node and distinguished by a target field, serving both the phone and the headset without separate channels. Each is a finite state machine over the states pending, acknowledged, completed, failed, and skipped as stale, so that a command never delivered remains distinguishable from one delivered without success. The terminal states identify their author: the phone's verdicts are completed and failed, while only the headset judges staleness and writes the skipped state. Binding and commands are the entirety of what the phone consumes from the console.
+
+\textit{Biometric data.} The watch transmits its raw signals to the phone over the platform's data layer; the phone analyses them in thirty-second windows, producing one reading per second, and distributes each reading to both stores: overwritten in place on the live channel for display, accumulated into batches for the durable record.
+
+\textit{Virtual stimulus.} Scene control and floor movement descend as commands; the headset reports its own state in return, and the console renders only what is reported, holding no optimistic representation of device state.
+
+\textit{Presence.} Disconnection is recorded by the server rather than by the device, which is what makes the record trustworthy. The console conditions the availability of its controls on these records and states the reason whenever a control cannot be offered.
+
+\textit{Notes.} Notes are persisted at the moment of entry and, when connectivity is unavailable, held in a local queue until it is restored.
+
+\begin{table}[h]
+\centering
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{1.7cm}>{\raggedright\arraybackslash}p{5.4cm}>{\raggedright\arraybackslash}p{5.4cm}@{}}
+\toprule
+\textbf{Component} & \textbf{Document store} & \textbf{Real-time store} \\
+\midrule
+Console & Reads and writes the clinical record; writes session documents and the binding pointer & Writes commands, the ownership mirror, and the headset link; reads live readings and presence \\
+\addlinespace[0.5em]
+Phone & Writes all biometric data, baselines, and summaries; reads the binding pointer and the session document & Writes live readings, presence, and the mirror; reads commands \\
+\addlinespace[0.5em]
+Watch & \textit{No access} & \textit{No access} \\
+\addlinespace[0.5em]
+Headset & \textit{No access} & Reads commands and its link; writes its own state, presence, and command statuses \\
+\bottomrule
+\end{tabular}
+\caption{Read and write responsibilities of each component.}
+\label{tab:rw-matrix}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.85\textwidth,keepaspectratio]{Figures/conceptual_diagram.png}
+\caption{Conceptual architecture of the system.}
+\label{fig:architecture}
+\end{figure}
+
+\section{Architectural Patterns and Sensor Access}
+
+\subsection{Architectural Patterns of the Applications}\label{sec:patterns}
+Each application adopts the pattern appropriate to its platform; what they share is the separation of the application's logic from the mechanisms through which it communicates with the outside world. This separation is what allowed the storage and transport mechanisms to be changed during development without altering the logic that depends on them.
+
+The two Android applications follow Model-View-ViewModel with the repository pattern: the user interface observes state exposed by a view model, which obtains it from a repository. In the phone application, the repository interfaces, the data models, and the analysis logic reside in a domain layer with no knowledge of storage or transport, while a data layer provides the implementations that communicate with the shared data layer and with the watch. The watch application follows the same arrangement with a smaller domain layer, and its data layer communicates only with the phone.
+
+Two properties depart from the conventional use of the pattern. First, the repositories are not passive caches but stateful services that own the progression of a session and the analysis performed during it. Second, because the phone must operate unattended, its user interface is an optional observer of the application's state rather than the means by which that state is driven: a background service and the interface observe the same state, and a session proceeds identically with the screen off.
+
+The desktop application follows the ports-and-adapters (hexagonal) pattern \cite{cockburn2005hexagonal}. The application declares as interfaces, termed ports, the operations it requires of the outside world, such as authentication, patient retrieval, or the delivery of live measurements; adapters implement them with a particular technology; and a single composition module binds adapters to ports and is the only part of the application aware of both. The core depends on the interfaces it declares rather than on any database or transport, and the presentation layer observes application state held in a small number of stores.
+
+\subsection{The Sensor Development Kit}
+The system is built on the Samsung Galaxy Watch 5 Pro, whose sensors are reached through the Samsung Health Sensor SDK \cite{samsung_health_sensor_sdk}. The device's principal health component is the BioActive Sensor, combining a photoplethysmography sensor, an electrocardiogram sensor, and a bioelectrical impedance sensor; it further contains a three-axis accelerometer, a gyroscope, a barometer, a geomagnetic sensor, an ambient light sensor, and a skin-temperature sensor \cite{samsung_watch5pro_specs}. The present system employs the photoplethysmography sensor and the accelerometer, for the reasons given in Chapter~\ref{chap:analysis}.
+
+The kit exposes each measurement type through a tracker, operating either on demand or continuously at a fixed rate until stopped \cite{samsung_health_sensor_sdk}; both trackers employed here operate continuously. The decisive distinction is between raw and processed data. The heart-rate tracker delivers processed values, heart rate and inter-beat intervals, at one measurement per second; the photoplethysmography tracker delivers the raw optical signal of the green, red, and infrared channels at 25 measurements per second, and the accelerometer tracker the raw three-axis acceleration at the same rate \cite{samsung_sdk_dataspec}.
+
+The processed intervals are unsuitable as the basis of the analysis: they are produced by an algorithm that cannot be inspected, arrive at only one value per second, and offer no means of assessing signal quality. The system therefore derives no metric from them. The heart-rate tracker is nevertheless started, and its values retained as an independent cross-check on the beat detection performed here: a rate computed from the detected beats that departs from the manufacturer's estimate indicates a fault in the detection.
+
+Because both raw streams arrive at the same rate from the same device, wrist movement is measured at the same temporal resolution as the pulse and under a common timing reference, which is what permits the motion reference to be aligned with the optical signal after transmission to the phone.
+
+Finally, continuous acquisition must survive the power management of a wearable platform: a session lasts far longer than the interval after which the watch blanks its screen, and an application acquiring data only while visible would stop the moment the patient lowered the wrist. The means by which acquisition is sustained is described in Section~\ref{sec:watchimpl}.
+
+\section{Technologies, Libraries, and Devices}\label{sec:technologies}
+The four applications are built on the platforms native to their devices; the libraries follow from the architectural decisions of Chapter~\ref{chap:analysis}: reactive streams for the propagation of state, explicit serialisation at every device boundary, and the mediated data layer as the sole means of communication. Table~\ref{tab:tech-stack} lists the stack; Table~\ref{tab:devices} the reference deployment.
+
+\begin{table}[H]
+\centering
+\small
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{3.3cm}>{\raggedright\arraybackslash}p{7.6cm}@{}}
+\toprule
+\textbf{Component} & \textbf{Platform / language} & \textbf{Principal libraries} \\
+\midrule
+Watch & Wear OS (min.\ API 30, target 36), Kotlin 2.2 &
+Samsung Health Sensor SDK 1.4.1; Play Services Wearable 19.0 (Data Layer);
+Compose for Wear OS; kotlinx.coroutines 1.10; kotlinx.serialization 1.11 \\
+\addlinespace[0.4em]
+Phone & Android (min.\ API 26, target 36), Kotlin 2.2 &
+Firebase Android SDK (BoM 33.7: Authentication, Cloud Firestore, Realtime
+Database); Play Services Wearable 19.0; Jetpack Compose;
+kotlinx.coroutines 1.10; kotlinx.serialization 1.11 \\
+\addlinespace[0.4em]
+Console & Electron 33, TypeScript 5.7, Node.js &
+React 18.3; Zustand 5 (application state); Firebase JavaScript SDK 11;
+uPlot 1.6 (live charting); Vite 5 / electron-vite (build) \\
+\addlinespace[0.4em]
+Headset & Unity\footnotemark, C\# &
+Firebase Unity SDK (Realtime Database, Authentication) \\
+\addlinespace[0.4em]
+Tests & JUnit 4.13 &
+kotlinx-coroutines-test (virtual-time execution of the state machines) \\
+\bottomrule
+\end{tabular}
+\caption{Technology stack of the system's components.}
+\label{tab:tech-stack}
+\end{table}
+\footnotetext{Insert the Unity editor version used for the headset build.}
+
+On both Android applications, Kotlin coroutines and \texttt{Flow} carry every stream in the system, so the observer relationships of the preceding sections are expressed uniformly and the state machines can be executed under virtual time in unit tests. \texttt{kotlinx.serialization} produces the JSON exchanged between watch and phone; because the two modules declare their models separately, the wire format is pinned by tests. The Samsung Health Sensor SDK is the sole route to the raw sensor streams, and the Wear OS Data Layer, through its channel, message, and capability clients, the sole transport between watch and phone (\reqNFR{nfr18}).
+
+The phone and the console meet only in the two Firebase stores, reached through the Firebase Android and JavaScript SDKs respectively. In the console, React renders the interface and Zustand holds the state it observes; the ports of the hexagonal architecture are plain TypeScript interfaces checked at compile time. Charts are drawn by uPlot, which redraws a sliding sixty-sample window once per second at negligible cost.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Role} & \textbf{Device} & \textbf{Relevant characteristics} \\
+\midrule
+Sensor watch & Samsung Galaxy Watch 5 Pro (SM-R920) &
+BioActive sensor (PPG at 25\,Hz), 3-axis accelerometer \\
+Relay phone & Samsung Galaxy A04e (SM-A042F) &
+entry-class hardware; performs the whole analysis \\
+Console & commodity laptop & Windows; no special requirements \\
+Headset & standalone VR headset & runs the Unity exposure environment \\
+\bottomrule
+\end{tabular}
+\caption{Devices of the reference deployment.}
+\label{tab:devices}
+\end{table}
+
+Every device is unmodified consumer hardware (\reqNFR{nfr17}). The relay phone is deliberately an entry-class model: the analysis was placed on the phone because the watch could not afford it, and the complete pipeline runs at its one-second cadence even on hardware near the bottom of the current market, so the system imposes no meaningful equipment cost beyond the devices themselves.
+
+\section{The Watch Application}\label{sec:watchimpl}
+The watch application samples the photoplethysmography and acceleration signals, timestamps and streams them to the relay phone, and presents the patient nothing beyond a read-only indication of the session state (\reqFR{fr15}, \reqNFR{nfr2}).
+
+\subsection{Internal Structure}
+The application follows the layered arrangement of Section~\ref{sec:patterns}, with dependencies pointing strictly downward (Figure~\ref{fig:wear-architecture}).
+
+The \textit{presentation} layer is a single activity, a view model, and one Compose screen, which maps each session state onto a headline, an explanatory line, and a colour-coded marker; during monitoring the palette inverts, so an active session is recognisable at a glance. The screen offers no controls.
+
+The \textit{domain} layer centres on \texttt{SessionRepositoryImpl}, a stateful service owning a \texttt{StateFlow} over the sealed states \texttt{Idle}, \texttt{Active}, \texttt{Paused}, \texttt{Stopped}, and \texttt{Error}, together with the coroutines that pump sensor data to the phone. Every transition is serialised by a mutex, so commands arriving in quick succession cannot interleave. Each state carries a stable wire name reported to the phone on every transition; since the console conditions its controls on these names, they are a contract rather than display text. The repository's only outward dependencies are three interfaces, \texttt{SensorDataSource}, \texttt{ChannelDataSource}, and \texttt{ForegroundServiceController}, through which it reaches the sensors, the phone, and the foreground service without holding a reference to any Android component.
+
+The \textit{data} layer provides the implementations, each in a production and a synthetic form: \texttt{SamsungSensorDataSource} and \texttt{WearChannelDataSource} in production, and for development \texttt{FakeSensorDataSource}, which replays deterministic waveforms generated from a known interval sequence, and \texttt{LoopbackChannelDataSource}, which logs what would have been transmitted. Build-time flags select them independently, so an emulator lacking the manufacturer's sensor service can combine synthetic sensors with the genuine transport.
+
+A single composition root, \texttt{WearAppContainer}, constructs the repository and binds implementations to interfaces. It is a process-wide singleton because the activity and the service receiving the phone's commands must drive the same state machine; an earlier revision allowed each to construct its own, so that commands operated one machine while the display observed another. The container also owns the coroutine scope on which commands execute (Section~\ref{subsec:wear-unattended}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth,keepaspectratio]{Figures/wear_architecture.png}
+\caption{Layered architecture of the watch application. Arrows denote compile-time dependencies; dashed elements are the synthetic implementations selected by build flags.}
+\label{fig:wear-architecture}
+\end{figure}
+
+\subsection{Sensor Acquisition}\label{subsec:wear-acquisition}
+\texttt{SamsungSensorDataSource} is the only class in the system that touches the manufacturer's interface, confining its peculiarities behind a neutral boundary (\reqNFR{nfr18}).
+
+Connection to the Samsung Health Tracking Service is asynchronous: the connect call returns immediately and success is announced through a callback, and a tracker requested too early intermittently yields nothing. The implementation bridges the callback to a suspendable await bounded at ten seconds, so acquisition begins only on a confirmed connection and a hung service produces a reported error (\reqNFR{nfr5}).
+
+The photoplethysmography tracker is requested in its single-channel green form, with the multi-wavelength continuous tracker as fallback. The two expose their data under different key sets, and an absent key returns the type's default value rather than an error, so a healthy sensor read with the wrong keys produces a stream of zeros indistinguishable from a dead sensor. The implementation attempts both key sets for every sample and logs, once per session, which set carries values. Each optical sample crosses the boundary with the quality status the sensor assigns it, which the phone's beat detector uses to mask unusable samples. Heart-rate packets, by contrast, are emitted even when the sensor reports poor skin contact, so a loss of contact appears on the therapist's display as a gap rather than as a frozen value resembling a stable patient (\reqNFR{nfr3}, \reqNFR{nfr8}).
+
+Acceleration is transported as raw integer counts. Their scale, the number of counts per unit of gravitational acceleration, is a device-specific constant that the interface does not publish, and an error in it scales every motion figure by the same factor; it was therefore measured rather than assumed (\reqNFR{nfr16}). A diagnostic accumulates five seconds of samples from a still device and reports the distribution of the acceleration magnitude, which in three orientations gave the values of Table~\ref{tab:gravity-reference}; the mean, 4141 counts, was adopted. The nominal 4096 suggested by the part's 16-bit $\pm$8\,g range lies up to 2.3\,\% below the measured magnitude, and the discrepancy is largest in the flat orientation, the attitude of a wrist resting on the arm of a chair, where it would cause a perfectly still wrist to register 0.023\,g of apparent motion, above the still-wrist floor, so that the resting windows of a seated session would have been classified as active. The per-axis means provide a consistency check: rotating the device redistributes acceleration across the axes while leaving the magnitude unchanged, as a gravity vector should.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Orientation} & \textbf{Magnitude (counts)} & \textbf{Std.\ dev.} \\
+\midrule
+Flat    & 4190.6 & 15.4 \\
+On edge & 4142.8 & 19.0 \\
+Upright & 4088.8 & 26.6 \\
+\midrule
+Mean (adopted reference) & 4141 & --- \\
+\bottomrule
+\end{tabular}
+\caption{Measured still-device acceleration magnitude on the Galaxy Watch 5 Pro, in raw sensor counts, across three orientations. The worst-case orientation error of the adopted mean is $\pm$1.25\,\%.}
+\label{tab:gravity-reference}
+\end{table}
+
+When the watch enters its low-power state, the trackers cease continuous delivery and release their accumulated data in bursts that may span a minute or more. No samples are lost, but a burst arriving a minute late is of no use to a therapist observing a patient in real time. The application therefore issues a flush request to the active trackers every two seconds, converting the bursty delivery into a steady one.
+
+\subsection{Transport to the Phone}\label{subsec:wear-transport}
+The phone is located by capability rather than by address: the phone application advertises itself on the Data Layer, and the watch resolves the first reachable node carrying the advertisement, caching its identifier for the session. Traffic is separated by rate: the continuous streams flow over stream-oriented channels as newline-delimited JSON, while state transitions, sensor errors, and the heart-rate cross-check are sent as individual messages. Serialisation encodes default values explicitly, since the quality-status fields carry meaningful defaults that a receiver could not otherwise distinguish from absent ones.
+
+Both continuous streams share a single transport because the analysis matches each thirty-second window with the motion measured over the same span by timestamp. Had motion travelled by a separate transport with its own timing behaviour, motion samples could arrive after the window they cover had been scored, and the window would then be scored as though no motion had been recorded, precisely when the subject was moving. Each packet carries the timestamps of its first and last samples together with parallel per-sample lists, the acceleration packet mirroring the shape of the photoplethysmography packet so that the phone spreads both streams across their reported intervals with a single implementation; a second implementation would be a second opportunity for the streams to drift apart.
+
+The platform's calls that open a channel carry no deadline: against an unreachable phone they wait indefinitely. Since the watch opens channels while holding the transition mutex, the cost is a wedged state machine, with every subsequent command, including the therapist's stop, queuing behind it; this was observed when the phone application was reinstalled mid-session. Channel opening is therefore bounded at eight seconds (\reqNFR{nfr3}, \reqNFR{nfr5}). Writes to an open channel are serialised by a per-channel mutex, since two packets interleaved on a line-oriented stream corrupt both.
+
+\subsection{Unattended Operation}\label{subsec:wear-unattended}
+During a session the watch receives no interaction (\reqFR{fr7}, \reqFR{fr8}), from which three platform constraints follow. Figure~\ref{fig:wear-start-sequence} shows the resulting start sequence.
+
+The first concerns command reception. The phone's instructions arrive as plain-text messages on the path \texttt{/cmd}, received by \texttt{WearCommandListenerService}, an extension of the platform's \texttt{WearableListenerService}. The operating system creates this service for the delivery and destroys it almost immediately after \texttt{onMessageReceived} returns. Executing \texttt{startSession}, however, involves several awaited round trips: discovering the phone, connecting to the sensor service, opening a channel. A coroutine launched on a scope owned by the listener is cancelled when the listener is destroyed, and since cancellation is signalled by \texttt{CancellationException}, which is rethrown rather than caught, nothing is logged and no error state is published; in an earlier revision the watch would acknowledge a command and then silently do nothing. The listener therefore only dispatches: each command is launched onto \texttt{commandScope}, owned by \texttt{WearAppContainer} and alive for the process lifetime. The scope is built over a \texttt{SupervisorJob} with the I/O dispatcher: supervision confines a failure to the coroutine that raised it, whereas under a plain parent job the first uncaught exception would cancel the remaining children and leave the scope permanently unable to launch, after which the watch would ignore every command.
+
+The second concerns bringing the application forward. The platform permits sensor acquisition to begin only in the foreground, and a foreground service to be started only by a visible component, yet the start command typically arrives with the display off and the application in the background. The listener therefore surfaces \texttt{MainActivity} before dispatching the two sensor-starting commands, \texttt{START} and \texttt{RESUME}. Modern Android, however, blocks activity launches from the background silently: \texttt{startActivity} returns normally whether or not anything was launched, so no fallback can be conditioned on its failure. The implementation inverts the signal: \texttt{MainActivity} maintains a volatile companion flag, \texttt{isVisible}, set in \texttt{onResume} and cleared in \texttt{onPause}, and this self-report is the only reliable indication that a launch succeeded. The listener attempts a direct launch with \texttt{FLAG\_ACTIVITY\_NEW\_TASK}, which succeeds while the application is recently foregrounded, and whenever \texttt{isVisible} remains false posts a high-importance notification carrying a full-screen intent, the platform's sanctioned mechanism for surfacing an activity from the background, gated by the \texttt{USE\_FULL\_SCREEN\_INTENT} permission. The activity declares \texttt{turnScreenOn}, so arrival also wakes the display, and cancels the notification in \texttt{onResume}, so the patient is never left with a stale prompt.
+
+The third is power management. Once the screen sleeps, the operating system throttles or kills an ordinary application's process, so acquisition is anchored by a foreground service of the health type, started and stopped by the activity in response to the state machine; it holds a low-importance persistent notification and re-enters the foreground on restart. The required permissions must be held before a session begins rather than requested at the moment of need: at the targeted SDK level the platform requires one runtime permission per sensor family rather than the single body-sensors permission of earlier versions, and a health-type service may not start mid-session unless the activity-recognition permission has already been granted. The application therefore requests the full set at first launch.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth,keepaspectratio]{Figures/wear_start_sequence.png}
+\caption{Sequence of a session start on the watch: command reception, surfacing of the activity, foreground promotion, channel opening, and tracker start.}
+\label{fig:wear-start-sequence}
+\end{figure}
+
+\subsection{Approaches Implemented and Abandoned}\label{subsec:wear-abandoned}
+Two approaches were implemented on the watch and later removed.
+
+The first was an electrocardiogram-based calibration. The electrical heart sensor is, on paper, the better source for a baseline: its 500\,Hz sampling resolves the R peak far more sharply than 25\,Hz photoplethysmography resolves the systolic peak. A complete pipeline was built around it: a thirty-second capture streamed over a dedicated channel, well beyond the payload ceiling of individual messages, a summary carrying sample count and effective rate so that the phone's R-peak detector assumed no sampling frequency, contact tracking through the lead-off flag, and a dedicated calibrating state on the watch. It failed against the platform rather than the signal: on the test device the electrode circuit never closes for a third-party application unless the manufacturer's own monitoring application is configured on a paired phone of the same brand, and beyond that policy the on-demand electrocardiogram runs only in the foreground, for at most thirty seconds, requires the patient to hold a finger on the crown, and cannot run concurrently with the continuous trackers. The replacement reuses the session's ordinary photoplethysmography stream, and the whole procedure became the phone's concern (Section~\ref{sec:calibration}); the watch needed no calibration mode at all, and two states disappeared from its machine. Because the analysis consumes intervals through a stable boundary, exchanging the calibration source altered no interface of the pipeline.
+
+The second was the manufacturer's processed heart-rate values as an input to analysis, rejected for the reasons given in Section~\ref{sec:patterns}. The tracker is still started and its values retained as a cross-check, at the cost of one message per second.
+
+\subsection{Verification Hooks}
+Because the domain layer depends only on its three interfaces, the session state machine is testable without a watch, a phone, or the manufacturer's service (\reqNFR{nfr15}): recording test doubles stand in for the sensors, the transport, and the service controller, and unit tests drive the machine under virtual time, asserting among other things that an unreachable phone produces an error state rather than a hang, that a motion failure leaves a session running, and that the wire names remain stable. A further group pins the JSON field names against the phone's parser, and a broadcast receiver compiled only into debug builds allows the development bridge to stand in for the phone and to trigger the gravity measurement. The results obtained with these instruments are presented in Chapter~\ref{chap:testing}.
+
+\section{The Phone Application}\label{sec:phoneimpl}
+The phone application receives the raw streams from the watch, executes the signal-processing pipeline of Chapter~\ref{chap:analysis}, and is the only component that writes physiological data. During a session it is carried, not operated: it must continue to analyse with its screen off and no application in the foreground, driven by the console's commands and by the session state itself (\reqFR{fr7}, \reqFR{fr8}).
+
+\subsection{Internal Structure}\label{subsec:phone-structure}
+The application follows the same layered arrangement as the watch, at a larger scale (Figure~\ref{fig:phone-architecture}). The \textit{domain} layer holds the analysis package, pure Kotlin with no Android dependency and covered, with the rest of the module, by 110 unit tests (\reqNFR{nfr15}), and two repositories: \texttt{SessionRepositoryImpl}, the stateful service owning the session phase machine, the signal windows, and the one-second analysis loop, and \texttt{CalibrationRepositoryImpl}, which derives and holds the patient's baseline. The \textit{data} layer contains the transports towards the watch, the Firebase adapters, and the phone-side mirrors of the watch's packets.
+
+The \textit{presentation} layer, three Compose screens with their view models, is an optional observer: it renders the same repository flows the headless services consume, and a session proceeds identically with the screen off. The interface predates the console, and in the deployed workflow serves only setup and diagnosis: sign-in, pairing checks, and on-device inspection. Every clinical action originates at the console.
+
+A process-wide composition root, \texttt{AppContainer}, constructs each component once and owns \texttt{channelScope}, the process-lifetime scope on which the channel readers run: a reader drains its channel for the whole session, while the listener service that received the channel is destroyed moments after its callback returns, the same platform constraint documented in Section~\ref{subsec:wear-unattended}.
+
+Two phase machines coexist. The first is the phone's own state: \textit{idle}, \textit{calibrating}, \textit{ready}, \textit{active}, \textit{paused}, \textit{stopped}, and \textit{error}. The second is whatever the watch last reported of itself. They are published separately because their divergence is diagnostic: a phone that believes a session active while the watch reports idle is a failure a merged state could not express. The watch-state flow retains its last value for late subscribers, but the retained value is discarded when a calibration begins, so a capture starts from what the watch reports at that moment rather than from an echo of the previous run.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.9\textwidth,keepaspectratio]{Figures/phone_architecture.png}
+\caption{Structure of the phone application. The repository flows are consumed by both the user interface and the headless synchronisation coordinator.}
+\label{fig:phone-architecture}
+\end{figure}
+
+\subsection{Communication with the Watch}\label{subsec:phone-watch}
+Two manifest-declared listener services receive everything the watch sends: \texttt{WatchChannelListenerService} the streamed channels \texttt{/ppg} and \texttt{/accel}, handing each opened channel to a reader on \texttt{channelScope}, and \texttt{WatchMessageListenerService} the low-rate messages \texttt{/hr}, \texttt{/state}, and \texttt{/sensor\_error}. A channel reader wraps the channel's input stream in a buffered reader and emits newline-delimited JSON line by line onto a shared flow until the watch closes the channel; parsing is deferred to the domain boundary, so a malformed line is handled where it can be judged and the reader has no failure mode beyond the stream ending. At close, the packet count is logged, which is how a silently dead channel is distinguished from a quiet one.
+
+Each path on which the phone expects data must be declared in its manifest. An undeclared path produces no error: the watch transmits, the platform discards the delivery, and neither side reports anything, a failure indistinguishable from a watch sending nothing at all.
+
+On the Data Layer every paired device is a node with an opaque identifier, and a message must be addressed to one. The phone discovers the watch by querying for reachable nodes carrying the watch's advertised capability and caches the identifier it selects. More than one node may answer, whether a second watch or a stale registration left by an earlier installation, and a command sent to the wrong node still reports success; discovery therefore logs every candidate node, and each command logs the node it was addressed to (\reqNFR{nfr3}). Traffic towards the watch consists of the plain-text commands \texttt{START}, \texttt{PAUSE}, \texttt{RESUME}, and \texttt{STOP} on the \texttt{/cmd} path.
+
+Inbound packets cross into the domain only through the \texttt{WatchJson} boundary, which mirrors the watch's packet declarations and parses defensively: unknown fields are ignored, and a malformed line costs one packet rather than a stream. The watch's own heart-rate values arrive here too but feed no metric; they are displayed beside the derived values as the independent cross-check of Section~\ref{subsec:wear-abandoned}.
+
+\subsection{The Calibration Subsystem}\label{sec:calibration}
+Calibration establishes the per-patient reference that all subsequent processing consumes (\reqFR{fr4}--\reqFR{fr6}). Both phases enter through \texttt{SessionRepositoryImpl.beginCalibration} and run the same capture routine: the phone sends the watch the ordinary \texttt{START}, buffers 120 seconds of photoplethysmography and motion while publishing a countdown for the console, sends \texttt{STOP}, and analyses the capture. The watch has no calibration mode of its own. The effective sampling rate is derived from the capture's real time span, and the motion buffer yields the patient's mean still level together with its 95th percentile, which replaces the default still-wrist floor of 0.02\,g.
+
+The first implementation computed the baseline as a single block spanning the whole capture, with two defects. A block is a different estimator from the session's thirty-second windows: SDNN in particular grows with window length, so a figure computed over 120 seconds systematically exceeds the values it is later compared against. A block also has no robustness, since one corrupted stretch poisons the whole figure. Both defects showed in measurement: on the same subject fifteen minutes apart, the single-block estimator produced resting RMSSD baselines of 69.6 and 147.2\,ms, a disagreement of 111\,\% that would have shifted every alert threshold.
+
+\texttt{CalibrationRepositoryImpl.computeRestingFromPpg} therefore computes the baseline as the median over sliding thirty-second windows at a stride of two seconds. Every candidate window passes through the full beat detector and the quality weighting of Section~\ref{subsec:phone-weighting}; a window may vote only at a weight of at least 0.5, and the calibration is accepted only if at least twelve windows survive, so the median is taken over windows the session itself would trust. Three same-day windowed calibrations produced 42.2, 47.2, and 51.1\,ms, within about $\pm$10\,\% of one another. The accepted result is stored as a \texttt{CalibrationProfile}: baseline RMSSD, SDNN, pNN50, mean RR, and heart rate, with the capture's beat count and effective rate; the intervals of the best window are kept for the review chart. A baseline is stored only if physiologically plausible, meaning a resting heart rate within 35 to 120 beats per minute and RMSSD and SDNN of at most 200\,ms; these bounds reject the impossible rather than the unusual, since a resting RMSSD of 400\,ms is not physiology but a detector missing beats.
+
+The movement phase is requested separately by the console for scenarios in which the patient will not remain seated. Without a resting profile it does not start, since a moving baseline with no resting reference has nothing to extend; unlike a resting run it never clears the stored profile. The capture is identical, with the therapist guiding the patient to stand or walk calmly, and is evaluated by \texttt{computeMovingFromPpg} with the same windowed medians, validated against its own bounds, a heart rate of 40 to 150 beats per minute and RMSSD and SDNN of at most 250\,ms, because the resting bounds encode a seated assumption that would reject a healthy walking baseline. On success the result becomes a second \texttt{CalibrationProfile} within the motion calibration record, extending rather than replacing the resting phase: the still floor and still level survive, the capture's mean motion becomes the walking anchor, and the moving profile becomes the second baseline between which the estimator interpolates (Section~\ref{subsec:phone-alerts}).
+
+The two phases fail asymmetrically. A failed resting capture is an error, since no session may proceed without a reference; a failed movement capture returns the session to its ready state with the rejection reported and the resting baseline untouched (\reqNFR{nfr4}).
+
+A successful calibration derives the session's motion bands from the patient's own data: the still floor from the 95th percentile of the resting phase; the low edge of the HRV band at three times that floor, clamped to 0.02--0.05\,g; the heart-rate band anchored at 1.4 times the walking level of the movement phase, clamped to 0.25--0.60\,g; and the HRV ceiling left at the detector's measured limit (Table~\ref{tab:staircase}). The movement phase also yields the relative RMSSD difference between the moving and resting baselines, $+40$\,\% and $+123$\,\% in the two recorded runs. This figure is recorded for reporting only: at gentle movement it is dominated by residual measurement inflation rather than physiology, and it cancels in use, since baseline and live readings carry the same instrument response at the same activity level.
+
+\subsection{Signal Windows and Beat Detection}\label{subsec:phone-detection}
+Heart-rate variability is defined over a sequence of consecutive inter-beat intervals, so arriving samples are accumulated into rolling windows. \texttt{PpgWindow} spreads each packet's samples evenly across the time envelope the watch reported for the batch and retains the most recent thirty seconds; the sampling rate it reports is the effective rate implied by the samples received, not the nominal 25\,Hz (\reqNFR{nfr16}). \texttt{MotionWindow} mirrors it, converting each accelerometer sample at ingestion to
+\begin{equation}
+m = \left| \frac{\lVert (x, y, z) \rVert}{g_{\mathrm{ref}}} - 1 \right|,
+\end{equation}
+where $x$, $y$, $z$ are the raw axis counts and $g_{\mathrm{ref}}$ the measured gravity reference of Table~\ref{tab:gravity-reference}, so everything downstream works in units of gravitational acceleration. Its buffer is longer than the window it serves, at forty-five seconds, and it is scored over the time span of the photoplethysmography snapshot rather than over the most recent thirty seconds, since the two streams are delivered independently and only their timestamps make them comparable. A span not covered by enough motion samples scores as unknown, which every consumer treats as unknown rather than as still.
+
+Once per second the analysis loop takes both windows under a single lock, so the motion score describes exactly the span the photoplethysmography snapshot covers, and skips the pass when no new packet has arrived, since re-analysing an unchanged window would store duplicate samples and inflate the coverage figures of the report.
+
+\texttt{PpgBeatDetector} proceeds in fixed stages. Samples the sensor flagged as unusable are masked, and a window less than sixty per cent usable is rejected whole. The direct-current offset, which exceeds $10^6$ counts, is removed by subtracting the window mean, and the signal is band-passed to 0.5--4\,Hz, corresponding to 30--240 beats per minute. The filter is a second-order recursive section with coefficients following the Audio EQ Cookbook~\cite{bristowjohnson_cookbook}, applied forwards and then backwards; the second pass cancels the phase shift of the first, so detected peaks keep the timing of the beats that produced them. Peaks are picked as local maxima above an adaptive threshold of thirty-five per cent of the ninetieth percentile of the filtered window: the percentile keeps a residual spike from raising the threshold, and the fraction keeps a quiet signal from falling below it.
+
+Each accepted peak is followed by a refractory period, during which a taller candidate replaces the previous peak rather than joining it. That period is itself an output of calibration: half the patient's calibrated mean inter-beat interval, clamped to 300--400\,ms. The band-pass attenuates the dicrotic notch without removing it, and the notch trails the systolic peak by roughly a third to a half of the beat period, so at a resting interval of 900\,ms it falls 350--450\,ms after the peak, outside any fixed refractory of 300\,ms; counted as a beat, each notch pinned RMSSD near 100\,ms for a whole session. Half the calibrated period keeps the notch inside the dead zone, while the 400\,ms ceiling keeps genuine beats detectable up to 150 beats per minute as the rate rises under exposure. Calibration itself runs with the permissive default, since it precedes the baseline it would otherwise need.
+
+The final stage refines each peak position, without which the method would not survive this sampling rate. At 25\,Hz the samples lie 40\,ms apart, so a peak confined to a sample index makes every beat-to-beat difference a multiple of 40\,ms; the variability being measured at rest is itself only about 20\,ms, and RMSSD squares the differences, so the quantisation error would dominate the result. The detector fits a parabola through each peak and its two neighbours and takes the vertex as the peak position in fractional samples, giving intervals a timing resolution far finer than the sampling interval.
+
+\subsection{Artifact Handling}\label{subsec:phone-artifacts}
+The recovered intervals pass through three successive defences, each aimed at a corruption the previous one cannot see, followed by a fourth acting on the heart-rate path alone and a fifth acting on the window as a whole.
+
+The first, \texttt{BeatPlausibility}, discards intervals outside absolute bounds of 300 to 2000\,ms, corresponding to 200 and 30 beats per minute.
+
+The second, \texttt{MalikFilter}, addresses the corruption that dominates real recordings, which is relative rather than absolute: at a resting interval of 920\,ms, a missed beat yields roughly 1840\,ms and a spurious one roughly 460\,ms, both inside the absolute bounds, and either inflates RMSSD several-fold. The recordings establish that isolated outliers dominate rather than systematic alternation: in corrupt windows the ratio of RMSSD to SDNN clustered between 1.44 and 1.55, close to the $\sqrt{2}$ a single outlier predicts and far from the 2 that uniform alternation would produce. Following Malik~\cite{malik1989heart}, an interval deviating by more than twenty per cent from the median of its four nearest neighbours, two on either side, is rejected. The reference is a median rather than a mean, which the outlier under test would drag towards itself, and the neighbourhood keeps a constant size by walking outward from the tested interval, since a fixed symmetric span collapses at the ends of a window.
+
+The third is the decision to reject rather than interpolate. Interpolation would be circular: RMSSD and pNN50 are built from successive differences, and a synthesised interval manufactures the very quantity being measured. A rejected interval is dropped and the series split at the removal, a split preserved by \texttt{RrSeries}; the successive-difference measures take differences within segments only, since the two intervals closing over a removal were never adjacent (\reqNFR{nfr8}).
+
+The fourth, \texttt{CadenceFilter}, performs cadence rejection. Step-frequency artifact is invisible to the rules above: the cadence lies inside the band-pass, and the intervals it produces agree with one another. The accelerometer supplies what the optical signal cannot: \texttt{MotionSpectrum} finds the dominant frequency of the movement by normalised autocorrelation, taking the smallest strong local peak rather than the global maximum, which for a periodic signal lies at a subharmonic. The fundamental measured at the wrist is the stride rather than the step, since the arm swings once per two steps, so intervals are tested against the step, stride, and double-stride periods with a tolerance of eight per cent, and matching intervals are removed from the heart-rate path only. Two guards complete the filter. When at least half of a window's intervals match the cadence, nothing is rejected and the result is flagged as ambiguous, since at a brisk walk the heart genuinely beats near the step rate and deleting the majority of a rhythm would manufacture bradycardia. When too few intervals would survive, the analysis falls back to the unfiltered series. Heart-rate variability is never touched by this filter: at cadence-relevant motion its weight is already zero, and beat timing cannot be repaired by deletion.
+
+The fifth defence answers a failure the local-median rule cannot see: sustained alternation between the systolic peak and the dicrotic notch produces intervals that agree with their neighbours and are systematically wrong. A window whose detection-quality weight, the product of the consistency and ratio terms of Section~\ref{subsec:phone-weighting}, falls below 0.5 does not publish its variability figures at all: the figures of the last window to pass the gate are republished in their place and flagged as held, and the published RMSSD is the median of the last five windows to pass. The threshold is the same constant calibration uses to admit a window to its baseline median, so the live measurement and the baseline against which it is judged are held to one standard.
+
+\subsection{Confidence Weighting}\label{subsec:phone-weighting}
+What cannot be filtered is weighted. For every window, \texttt{MotionConfidence} produces a pair of weights in $[0,1]$, $w_{hr}$ for the rate and $w_{hrv}$ for the beat-to-beat measures, so that a window is down-weighted rather than discarded: a zero weight contributes exactly what a discarded window would, while remaining computed, displayed, and stored (\reqFR{fr13}, \reqNFR{nfr8}). The pair exports a confidence, $\max(w_{hr}, w_{hrv})$, which the console displays and the record stores.
+
+The motion term is a linear ramp, held in two tiers because an average rate survives corrupted beats that destroy beat-to-beat timing. The default bands run from 0.03 to 0.12\,g for the variability measures and from 0.08 to 0.35\,g for the rate: a still wrist at 0.006\,g leaves both weights at 1.00, while arm-waving at approximately 0.10\,g yields $w_{hrv} = 0.22$ and $w_{hr} = 0.93$, so the estimate leans on heart rate as movement rises, with no branch deciding that it should. These bands are distinct from the still-wrist floor of Section~\ref{sec:calibration}, which only decides whether a sample counts as moving. The 0.12\,g ceiling was placed by measurement, detection having collapsed between 0.14 and 0.17\,g (Table~\ref{tab:staircase}); being a property of the detector, calibration may tighten the low edge of the band but never raises the ceiling.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabular}{@{}rrr@{}}
+\toprule
+\textbf{Motion (g)} & \textbf{Detection consistency} & \textbf{Surviving intervals} \\
+\midrule
+0.071 & 1.016 & 34 \\
+0.078 & 0.882 & 25 \\
+0.101 & 0.836 & 23 \\
+0.141 & 0.862 & 23 \\
+0.167 & 0.657 & 17 \\
+0.186 & 0.593 & 10 \\
+\bottomrule
+\end{tabular}
+\caption{Beat-detection quality against wrist motion, measured on the Galaxy Watch 5 Pro by a staircase protocol: intact to approximately 0.07\,g, degraded but usable to approximately 0.14\,g, and collapsed beyond approximately 0.17\,g.}
+\label{tab:staircase}
+\end{table}
+
+Motion does not predict every failure, so $w_{hrv}$ is further multiplied by a quality factor composed of two ramps measured from the beats themselves. The first ramps on the deviation of detection consistency from unity, granting full trust below 0.10 and reaching zero at 0.35, and catches missed beats. The second ramps on the ratio of RMSSD to SDNN between 1.1 and 1.5, and exists for the failure the median rule passes through: peak--notch alternation drives the ratio towards 2 while consistency stays at 1.00. On hardware this appeared as RMSSD of 300--550\,ms at a still wrist, an error whose direction masks a real alarm rather than raising a false one. The ratio term is skipped below an SDNN of 5\,ms, where it would divide by noise. This product does not merely scale the fused estimate; it gates publication itself (Section~\ref{subsec:phone-artifacts}).
+
+Unknown motion falls back to full trust, reproducing the behaviour the system had before motion was measured, with the quality factor still applied (\reqNFR{nfr4}). All thresholds are fields of the single configuration object \texttt{MotionConfig}, fixed at the start of the session and rebound to the patient's own values by calibration (\reqNFR{nfr10}, \reqNFR{nfr15}).
+
+\subsection{Anxiety Estimation and Alerting}\label{subsec:phone-alerts}
+The per-window estimate fuses two terms according to their weights,
+\begin{equation}
+raw = \frac{w_{hr}\,a_{hr} + w_{hrv}\,a_{hrv}}{w_{hr} + w_{hrv}},
+\end{equation}
+where $a_{hrv}$ is the fractional drop in RMSSD from the patient's baseline, clamped to $[0,1]$, and $a_{hr}$ maps the fractional rise in heart rate onto the same scale piecewise-linearly through the alert thresholds: a rise of fifteen per cent maps to 0.30 and one of thirty per cent to 0.50, the values of the index at which the two alert levels fire, with the same gradient continuing above. A rise that would be called elevated therefore reads identically to a drop in RMSSD that would be; without that anchoring the two terms would be arbitrary relative to one another, and the fused value would shift with the weights rather than with the patient.
+
+When a movement calibration exists, both baselines are interpolated between the seated and moving anchors according to the window's motion level. This closes the orthostatic false positive: standing genuinely lowers RMSSD and raises heart rate, and judged against a seated baseline that physiology reads as anxiety.
+
+The displayed value is an exponential moving average, $s \mathrel{+}= c \cdot \alpha \cdot (raw - s)$ with $\alpha = 0.3$ and $c$ the window's confidence, seeded with the first raw value rather than zero, since a patient already aroused at the start of a session must not be shown as calm for the first half minute. When both weights are zero the previous value is held exactly: zero total weight means no usable evidence, not a calm patient, and the held state is visible through the stored confidence.
+
+A window is treated as reliable only when it yields at least five beats, the sensor reports a signal quality of at least 0.6, and its detection-quality weight is at least 0.5. The third condition is necessary because the first two do not cover the same failure: the sensor's per-sample status judges optical contact rather than beat detection, and a window of systematic double-counting reported perfect signal quality. A window failing these conditions can neither fire an alert nor enter the statistics of the report.
+
+Alerts are evaluated on the fused index alone; the raw metrics are display-only. The motivation is attribution, and it was measured: with per-metric alerts, two minutes of arm-waving at a still and calm heart produced twelve false alerts at the high level; on the fused index with the gates below, the same protocol produced none, and a mixed session of 285 seconds of stillness and walking produced 126 stored samples and no false alert.
+
+Three gates apply (\reqFR{fr14}, \reqNFR{nfr9}, \reqNFR{nfr12}). An alert may be raised or escalated only when $w_{hrv}$ is at least 0.5, never on the strength of $w_{hr}$ or of the combined confidence, since heart rate alone cannot distinguish exertion from anxiety. A breach must persist in three of the last five windows, which rejects single-window transients. And low confidence never clears a standing alert: the alert is held for at most sixty seconds, after which it is downgraded by one level rather than dropped. De-escalation on trusted data requires the index to recover past its threshold by a hysteresis margin of ten per cent, so a value sitting on its threshold does not oscillate, and a standing alert is re-reported every thirty seconds. Every alert is stored with a flag recording whether it was measured or held.
+
+One limitation is inherent in this design: thirty-second windows, smoothing, and persistence together attenuate transient stimuli, so the system targets sustained arousal rather than startle responses. Figure~\ref{fig:analysis-pipeline} summarises the complete pass.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.95\textwidth,keepaspectratio]{Figures/analysis_pipeline.png}
+\caption{One analysis pass, executed once per second: the locked dual snapshot, the stages of beat detection, the artifact filters, cadence rejection on the heart-rate path, confidence weighting, fused estimation, alert evaluation, and the emission of the resulting sample to the interface, the record and the live channel.}
+\label{fig:analysis-pipeline}
+\end{figure}
+
+\subsection{Unattended Operation and Command Handling}\label{subsec:phone-relay}
+The relay must survive backgrounding, screen-off, the death of its process, and reboot (\reqFR{fr8}, \reqFR{fr9}).
+
+\texttt{RelayForegroundService} anchors it. It is a foreground service of the connected-device type, which both describes the role and is among the few types Android permits to start from the completion of boot, exactly when an unattended phone must recover. It returns a sticky start result, carries a low-importance notification, and is restarted after reboot by a boot receiver; since Firebase authentication persists across restarts, the service resumes without interaction once the device has first been unlocked. Upon sign-in it starts the synchronisation coordinator. It also polls the reachability of the watch every thirty seconds, the platform offering no callback for a watch that has gone away, and publishes the result so the console can disable its controls with a reason rather than allow commands to an absent device (\reqFR{fr11}).
+
+Binding is driven entirely by data. The coordinator holds a snapshot listener on the active-session field of the therapist's document. When the field changes, the live node of the previous session is released, the ownership entry of the new session is registered in the real-time store before any live or command traffic, since the security rules authorise against it, and the command listener attaches. The console moves the phone between sessions by writing a single field.
+
+Commands arrive as records in the real-time store carrying explicit state, progressing from pending to acknowledged and then to completed or failed, with a server timestamp at each transition (\reqFR{fr10}, \reqNFR{nfr3}). The consumer executes only records still pending, which makes redelivery after reconnection idempotent, and only those addressed to it by the target discriminator, since the same node also serves the headset and acknowledging another device's command would report work never done. A command addressed to the phone but unrecognised is failed explicitly with a reason. The six commands map onto the transitions of the repository: the two calibration phases, and start, pause, resume, and stop.
+
+\subsection{Persistence and Live Publication}\label{subsec:phone-persistence}
+A single coordinator is the only place at which the pipeline meets the database. It subscribes to the repository's flows and fans each out to the durable record, the live channel, or both; the domain layer contains no reference to storage, which is what kept it testable and allowed the storage layer to be added without touching the analysis (\reqNFR{nfr15}). Identifying data lies outside the phone's reach entirely: it reads only the clinical fields of the patient record and writes none, so the separation required by \reqNFR{nfr19} binds the author of the clinical record as much as its readers.
+
+The durable record is written in batches: samples accumulate into chunks of thirty seconds, so a thirty-minute session costs sixty writes rather than eighteen hundred (\reqNFR{nfr11}), with the final partial chunk flushed at stop. Each stored sample carries, besides the metrics, the confidence, the level and active fraction of motion, the two unfused terms of the index, the window's signal quality, the gate's verdict on its beat detection, and a flag distinguishing a held figure from a measured one; each stored alert carries the same distinction. The record is deliberately rich enough that every reading may be reinterpreted afterwards (\reqFR{fr16}, \reqNFR{nfr8}). Phase changes, both baselines, the motion calibration, and the summary are written as they occur.
+
+The live channel is the opposite trade: one node per session, overwritten in place once per second, so the network footprint is constant and a console joining late synchronises immediately (\reqFR{fr12}, \reqNFR{nfr11}). Alongside the current sample it carries the session phase, the watch state, the calibration countdown, a short excerpt of the waveform for the console's display, and any sensor errors. The ownership entry is re-asserted on every phase change, and the live node is removed when the session stops or fails, so it cannot outlive the session. Presence uses the store's server-side disconnection mechanism, since only the server can report a phone that has died (\reqFR{fr11}).
+
+\subsection{Verification Hooks}\label{subsec:phone-verification}
+Three instruments built into the application produced the measurements cited in this chapter and in Chapter~\ref{chap:testing}. A log line emitted for every window carries the motion, the detection consistency, the interval counts before and after the artifact filter, and the terms of the weights; this is what allowed detection quality to be plotted against motion (Table~\ref{tab:staircase}) and the effect of the artifact filter to be quantified: the proportion of still windows falling below the alert gate dropped from 51 per cent to 15--16 per cent once the local-median rule was in place. A check performed once per session prints the spans and sample counts of both streams over the same window, the acceptance evidence for the timestamp alignment on which the weighting rests; on hardware it recorded fifty photoplethysmography and fifty accelerometer samples over the same span of 1962\,ms. Finally, \texttt{SimulatedWatch} substitutes the transport hop alone, injecting synthetic packets generated from known interval series, including a scripted ramp towards a stressed rhythm, into the same parsing, windowing, and alerting paths as real traffic, so the full pipeline may be exercised on a single emulator.
+
+\section{The Console Application}\label{sec:consoleimpl}
+The console is the therapist's instrument. It owns the clinical workflow of Section~\ref{subsec:flow} in its entirety, yet writes only two kinds of data anywhere: session documents, including the binding pointer, and commands. Everything else it displays is read from what the other components publish.
+
+\subsection{Internal Structure}
+The application realises the ports-and-adapters pattern of Section~\ref{sec:patterns} in four directories with a strict dependency rule: \texttt{domain} imports nothing, \texttt{application} imports only the domain, and \texttt{presentation} never imports \texttt{infrastructure}. The rule is enforced by the linter rather than by convention, since the layering holds only until a platform type is imported into a component expediently, and making that a build failure is what keeps the architecture an architecture.
+
+The \texttt{application} layer declares ten ports as TypeScript interfaces, among them \texttt{AuthGateway}, \texttt{PatientRepository}, \texttt{SessionRepository}, \texttt{LiveChannel}, the two command channels, \texttt{PresenceMonitor}, \texttt{NotesRepository}, and \texttt{VrGateway}. Every subscription-shaped port returns an unsubscribe function, because each is a real-time listener that leaks if forgotten. The \texttt{infrastructure} layer implements them in two adapter families named for their store, \texttt{Firestore*} against the document store and \texttt{Rtdb*} against the real-time store, and the composition root binds the two sides in a single module; it also exposes a test seam through which recording adapters replace the bound ones. The \texttt{presentation} layer comprises five screens observing five Zustand stores, one per concern: authentication, the caseload, the live session, notes, and the headset.
+
+The Electron process model assigns the window and nothing else to the main process; the Firebase clients are browser interfaces and therefore live in the renderer, where all state and interface code resides. The security posture follows from the data the console handles and from \reqNFR{nfr14}: context isolation, sandboxing, and no Node integration in the renderer; a content-security policy that admits connections to the Firebase endpoints and no remote scripts at all; links that would navigate away are forced out to the system browser; and the preload bridge exposes a single field.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.8\textwidth,keepaspectratio]{Figures/desktop_architecture.png}
+\caption{Structure of the console application. Adapters implement the ports the application core declares; the composition root is the only module aware of both.}
+\label{fig:desktop-architecture}
+\end{figure}
+
+\subsection{Session Control}
+The controls offered to the therapist derive from a stage computed in the domain from three facts: the session's status, whether a baseline exists, and whether a summary exists. The status alone cannot drive the interface, because a deliberately abandoned calibration and a completed session both end in the stopped state; what separates them is what the session has to show for itself. One case is subtle enough to record: a session in the aborted state is never presented as calibrated even when its document carries a baseline, because the phone clears its calibration profile when a capture begins, so a baseline present after a failed capture belongs to an earlier successful one and a start offered on its strength would be refused.
+
+While a session is calibrating, running, or paused, the console's navigation is locked and the controls that would leave the session state the reason (\reqNFR{nfr1}): the phone records regardless of what the console displays, so leaving must be a deliberate act of stopping. Controls are likewise disabled, with the reason shown, when presence reports the phone offline or the watch unreachable (\reqFR{fr11}), these being the conditions under which a command is genuinely undeliverable. A reported sensor error does not disable them: it describes what failed last time, not whether the relay can act now, and gating on it would lock the therapist out of the very command that clears it.
+
+Issuing a command writes a fresh record under a fresh key with a server timestamp and the pending status; while it is in flight the controls are held. Two failures are then distinguished, because they have different remedies (\reqFR{fr10}, \reqNFR{nfr3}): a command still pending ten seconds after issue is reported as the phone not having responded, whereas a failed command displays the reason the phone gave. A completed status, finally, means the command was accepted, not that the work is done: a calibration completes within milliseconds while the capture runs for two minutes, so progress is read from the session phase and countdown on the live channel rather than from the command record.
+
+\subsection{Live Monitoring}
+The live view subscribes to the session's live node and renders whatever it currently holds: the metrics against the patient's baseline, the anxiety index, the waveform excerpt, the watch state, and any alert (\reqFR{fr12}). Because the node is overwritten rather than appended, it carries no history; the trend charts therefore fill forward from the moment of connection, state that they do so, and point at the session report for the complete recording. Backfilling the charts from the durable record was considered and rejected, since stitching a historical query onto a live stream means defending the join, and the report already serves history.
+
+Confidence is displayed with the estimate it qualifies (\reqFR{fr13}). A banner classifies the current reading by its stored confidence, and a held reading is announced as held rather than presented as fresh; the display never conceals a value or invents one (\reqNFR{nfr8}). A reading is thus either measured or held, and no third display state exists: an interruption of the stream is signalled through presence, the server having recorded the phone as absent, which is a statement about the device rather than about the reading (\reqFR{fr11}).
+
+\subsection{Records, Reports, and Notes}
+The report of a concluded session is assembled by flattening the thirty-second chunks into one ordered series, presented with the alerts, the notes, the baselines, and the summary; the patient's other sessions are listed alongside for comparison (\reqFR{fr16}). Identifying data is read by a separate call made only upon explicit request, so the ordinary workflows, the caseload, the live view, and the reports, cause no personal data to leave the database (\reqFR{fr3}, \reqNFR{nfr19}). The guarantee is the store's rather than the console's: even a modified client cannot read identities in bulk, for the reason given in Section~\ref{sec:dataimpl}.
+
+Creating a patient writes two documents that cannot be written atomically: the rule guarding the identity document asks the store who owns the patient, and in a batched write that question would be answered against a state in which the patient does not yet exist. The identity is therefore written second and can fail alone, and the outcome is reported as a value rather than thrown, since the patient record does exist and hiding it behind an error would invite the operator to create it twice (\reqNFR{nfr3}). Notes are written the moment they are entered, never held until the session stops, with the store's offline queue covering a network drop (\reqFR{fr17}, \reqNFR{nfr6}).
+
+\subsection{Control of the Headset}
+The headset controls render only the state the headset reports of itself on the live node, namely the scene state, the current floor, the battery level, and its presence (\reqNFR{nfr8}). Floor selection is offered as one control per floor, clamped to the bounds of the environment, and every teleport sends an absolute floor computed from the headset's own report, since a relative move applied to an unconfirmed position could land anywhere.
+
+Linking a headset writes the session's ownership entry first and the link second, in that order because the ownership entry is what authorises everything that follows. The controls are disabled whenever the console's connection to the real-time store is down, rather than allowing presses to queue: the headset refuses any command older than one minute at receipt, so a press that cannot reach the server within that minute is guaranteed to be skipped, and a disabled control is preferable to one that appears to work. A skipped command is surfaced to the therapist as not executed and is never retried; a fresh press produces a fresh record (\reqFR{fr20}).
+
+\subsection{Patient Video}
+Beyond the stated requirements, the console implements a receiver for the headset's view, carried over a peer-to-peer WebRTC connection on the clinic network. The real-time store carries only the signalling messages; the video itself never touches the shared infrastructure, and the connection uses a single public STUN server and no relay, since a relay would route therapy video through a third party. Staleness is judged from the frames themselves, an overlay appearing when none has arrived for two seconds, because connection state can report a healthy channel over a frozen picture. Recording, where used, is local to the console, gated behind an explicit per-session consent confirmation, and never uploaded; only its start and stop times are written to the store.
+
+\section{The Data Layer}\label{sec:dataimpl}
+Section~\ref{sec:conceptual} assigned the two stores their roles; the present section gives them their concrete shape and states how access to them is controlled.
+
+\subsection{The Durable Record}
+The document store holds five top-level collections. A therapist's document is keyed by the authentication identifier itself, so that every security rule can compare the requesting user against the document key without a lookup; it carries the profile, the binding pointer \texttt{activeSessionId}, and \texttt{deviceId}, the pointer by which the console finds its phone's presence node.
+
+Patients are top-level documents, never nested under a therapist. Ownership is a reference, a single \texttt{therapistId} field, rather than containment, so that transferring a patient rewrites one field instead of copying and deleting every session, an operation that would be slow, non-atomic, and destructive if interrupted. The clinical fields live on the document; the directly identifying fields live in an \texttt{identity} subcollection, so that access and erasure can target them independently: under the Regulation a patient may require deletion of their personal data while the clinical record is retained, and with this shape that is the deletion of one document (\reqFR{fr3}, \reqNFR{nfr19}). The separation holds by construction rather than by client convention: no query over the patients collection can return identity documents, and because the rules match an identity subcollection only beneath its own patient's path, with no collection-group rule, a query across identity subcollections is refused by the store itself. Identifying data can therefore leave only through a read naming a single patient's identity document, which is the read the console's reveal action performs. Two further subcollections, consents and transfers, are append-only records of lawful basis and of ownership changes.
+
+Sessions are likewise top-level, referencing the patient and carrying a denormalised \texttt{therapistId}, the status, the baseline and the summary, and three subcollections: the thirty-second sample chunks, the alerts, and the events. The start timestamp is stamped once, on the first transition into the active state, since re-stamping it on resume would reorder the session in every history query. The chunking figure of Section~\ref{subsec:phone-persistence} has its mirror image on the read side: sixty documents load where eighteen hundred would otherwise be read every time a report opens.
+
+\subsection{The Live Store}
+The real-time store holds six top-level nodes. The live node of a session carries the current sample and waveform excerpt, the phase, the watch state, the calibration countdown, and the last alert, all overwritten in place. The command node holds the command records with their target and status fields. The ownership mirror \texttt{sessionIndex} exists because the real-time store's rules cannot consult the document store; it is written by whichever of the console and the phone reaches the store first, both writing the same shape so that the second write is a no-op. Presence is keyed by device identifier, and the owning therapist is written to the node before anything else, since the rules have nothing else to authorise the path against; the disconnection write that the server performs later touches only the liveness fields and inherits that authorisation. The remaining nodes are the headset link and the video-signalling node, each guarded by the same ownership mirror.
+
+\subsection{Security Rules}
+Authorisation is enforced within the rules of both stores, per \reqNFR{nfr13}, and three properties of the rule sets carry the burden.
+
+First, no client can reassign ownership: the rules of the document store permit an update only when the owner field is unchanged, so a transfer is possible only through an audited server-side function, and nothing is deletable from a client at all, which makes erasure a deliberate operation rather than an accidental one.
+
+Second, rules are not filters. The document store evaluates a rule against a query without running it and refuses any query it cannot prove will return only readable documents; a query for a patient's sessions constrained by patient alone is rejected outright, not filtered. Every history query therefore also constrains on the therapist, which is the reason the therapist identifier is denormalised onto sessions and the reason the corresponding composite indexes exist. What appears as schema redundancy is a consequence of the ownership model.
+
+Third, the real-time store authorises the live and command paths against the ownership mirror, and the presence rules permit reading only a device whose identifier is already known, never the branch as a whole, so that no client can enumerate the devices of a deployment (\reqNFR{nfr13}). In both stores an unmatched path is denied by default, which is the correct failure direction, although it means an omitted rule block presents as a broken client rather than as a rule error.
+
+\section{The Headset Application}\label{sec:vrimpl}
+The headset application is a Unity program running on the standalone headset, communicating through the Firebase Unity SDK and authenticating as the therapist's own account, so that the security rules admit exactly the intended peers. It presents the exposure environment, a virtual tower whose floors, numbered 0 to 20, constitute the graded intensity of the stimulus (\reqFR{fr19}).
+
+\subsection{Attachment}
+The headset attaches itself to sessions by observing its link node: when the console writes a session identifier there, the headset re-attaches within seconds, without restart (\reqFR{fr18}). Its device identifier is displayed on a debug overlay while the headset idles and is entered once per console; there is deliberately no way to discover it remotely, since the presence rules forbid enumeration.
+
+\subsection{Command Consumption}
+The headset reads the session's shared command node and acts only on records targeted at it, accepting five commands: the scene lifecycle, namely start, pause, resume, and stop, and the teleport, which carries an absolute floor. Each executed command is marked completed, or marked as an error with the reason.
+
+Two protections govern execution. The first is staleness: a command whose issue timestamp is more than sixty seconds old at receipt is refused and marked as skipped, because a delayed instruction executing after a reconnection, a teleport arriving minutes after it was meant, is precisely what must never reach a patient mid-exposure (\reqFR{fr20}). Issue timestamps are therefore server-assigned, never taken from the console's clock. The phone has no counterpart to this rule, which is why its commands carry no skipped state: a lifecycle command that arrives late is still worth executing, a delayed stop above all, whereas a stale change to the stimulus enacts a decision the therapist may no longer hold. The second is deduplication: the headset persists the keys of completed and skipped commands on the device, so a restarted headset never re-executes them, and each press at the console produces a fresh record rather than rewriting an old one.
+
+\subsection{State Reporting}
+The headset writes its own state to a child of the session's live node: the scene state, the current floor, whether the patient is in the elevator, the battery level, with a sentinel where the device does not report one, and the time of the report. Its presence node uses the store's server-side disconnection mechanism, so a headset that loses power or network is recorded as absent by the server rather than trusted to report its own failure. The console renders this reported state and nothing else, per \reqNFR{nfr8}.
+
+The application was exercised first from the Unity editor in Firebase mode against the live stores, then on the headset itself; the console-side behaviour it depends upon, refusal reporting and the disabling of controls, is verified from the console as described in Section~\ref{sec:consoleimpl}.

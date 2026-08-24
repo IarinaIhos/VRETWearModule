@@ -117,6 +117,34 @@ class SessionRepositoryImpl(
     private var gatedBeforeMalik = 0
     private var gatedAfterMalik = 0
 
+    /**
+     * The HRV figures of the last window that passed the quality gate, republished (flagged
+     * held) over windows that fail it. Junk never reaches the screen; absence of trust is
+     * shown as a held value, exactly like motion-obscured windows already are.
+     */
+    private var lastTrustedHrv: TrustedHrv? = null
+
+    /** RMSSD of recent gate-passing windows, newest last, for the published median. */
+    private val trustedRmssd = ArrayDeque<Double>()
+
+    private data class TrustedHrv(
+        val rmssd: Double,
+        val sdnn: Double,
+        val pnn50: Double,
+        val meanRr: Double
+    )
+
+    private fun median(values: Collection<Double>): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted()
+        val middle = sorted.size / 2
+        return if (sorted.size % 2 == 1) {
+            sorted[middle]
+        } else {
+            (sorted[middle - 1] + sorted[middle]) / 2.0
+        }
+    }
+
     private var calibrationJob: Job? = null
     private val sessionJobs = mutableListOf<Job>()
 
@@ -340,6 +368,8 @@ class SessionRepositoryImpl(
             stillWindows = 0
             gatedBeforeMalik = 0
             gatedAfterMalik = 0
+            lastTrustedHrv = null
+            trustedRmssd.clear()
             _latestSample.value = null
             // thresholds come from this patient's baseline, so both are rebuilt per session
             evaluator = AlertEvaluator(profile, config = motionConfig)
@@ -472,7 +502,11 @@ class SessionRepositoryImpl(
         val detection = PpgBeatDetector.detect(
             green = snapshot.green,
             greenStatus = snapshot.greenStatus,
-            samplingHz = snapshot.samplingHz
+            samplingHz = snapshot.samplingHz,
+            // The patient's own resting rhythm sets the minimum beat spacing: a fixed 300 ms
+            // lets the dicrotic notch through at slow resting rates, and each notch counted
+            // as a beat pins RMSSD high for the whole session.
+            refractoryMs = PpgBeatDetector.refractoryFromBaseline(profile.baselineMeanRR)
         )
 
         val intervals = detection.rrIntervalsMs
@@ -522,9 +556,57 @@ class SessionRepositoryImpl(
 
         val sdnn = HrvMetrics.sdnn(intervals)
         val weights = MotionConfidence.weightsFor(motion, consistency, rmssd, sdnn, motionConfig)
+
+        /*
+         * The same standard the baseline was built to. Calibration discards windows whose
+         * detection-quality weight (consistency × interval plausibility) falls below the
+         * shared gate and medians the survivors; until now the session published every raw
+         * window regardless, so live figures were judged against a baseline made to a
+         * stricter standard than they were. A failing window republishes the last trusted
+         * figures, flagged held — never silently, never as a fresh measurement. The median
+         * over recent trusted windows mirrors calibration's median and trades ~5 s of RMSSD
+         * latency for immunity to single-window residue.
+         */
+        val hrvQuality = weights.hrvFromQuality
+        val hrvTrusted =
+            hrvQuality >= MotionConfig.WINDOW_QUALITY_MIN && detection.hasUsableBeats
+        val published: TrustedHrv
+        val hrvHeld: Boolean
+        if (hrvTrusted) {
+            trustedRmssd.addLast(rmssd)
+            while (trustedRmssd.size > RMSSD_MEDIAN_WINDOWS) trustedRmssd.removeFirst()
+            published = TrustedHrv(
+                rmssd = median(trustedRmssd),
+                sdnn = sdnn,
+                pnn50 = HrvMetrics.pnn50(detection.series),
+                meanRr = HrvMetrics.meanRr(intervals)
+            )
+            lastTrustedHrv = published
+            hrvHeld = false
+        } else {
+            val held = lastTrustedHrv
+            if (held != null) {
+                published = held
+                hrvHeld = true
+            } else {
+                // Nothing trusted yet this session: the raw figures go out, but marked
+                // unreliable by their own hrvQuality — shaded on the console, barred from
+                // alerts, excluded from the report's statistics.
+                published = TrustedHrv(
+                    rmssd = rmssd,
+                    sdnn = sdnn,
+                    pnn50 = HrvMetrics.pnn50(detection.series),
+                    meanRr = HrvMetrics.meanRr(intervals)
+                )
+                hrvHeld = false
+            }
+        }
+
         // motion level lets the estimator interpolate its baselines between the calibrated
-        // still and moving anchors
-        val estimate = anxietyEstimator?.update(rmssd, hr, weights, motion?.motionLevel)
+        // still and moving anchors; it is fed the published (gated) RMSSD so the estimate
+        // and the chart never disagree about what the HRV figure was
+        val estimate =
+            anxietyEstimator?.update(published.rmssd, hr, weights, motion?.motionLevel)
 
         recordMalikEffect(detection, motion, consistency, weights)
         logWindow(snapshot, motion, detection, consistency, rmssd, sdnn, weights)
@@ -532,21 +614,23 @@ class SessionRepositoryImpl(
         val sample = BiometricSample(
             timestampMs = snapshot.endMs,
             hr = hr,
-            rmssd = rmssd,
-            pnn50 = HrvMetrics.pnn50(detection.series),
-            sdnn = sdnn,
-            meanRr = HrvMetrics.meanRr(intervals),
+            rmssd = published.rmssd,
+            pnn50 = published.pnn50,
+            sdnn = published.sdnn,
+            meanRr = published.meanRr,
             anxietyIndex = estimate?.smoothed?.toFloat()
-                ?: HrvMetrics.anxietyIndex(rmssd, profile.baselineRmssd),
+                ?: HrvMetrics.anxietyIndex(published.rmssd, profile.baselineRmssd),
             anxietyFromHrv = estimate?.fromHrv?.toFloat()
-                ?: HrvMetrics.anxietyIndex(rmssd, profile.baselineRmssd),
+                ?: HrvMetrics.anxietyIndex(published.rmssd, profile.baselineRmssd),
             anxietyFromHr = estimate?.fromHr?.toFloat() ?: 0f,
             confidence = weights.confidence.toFloat(),
             motionLevel = motion?.motionLevel,
             activeFraction = motion?.activeFraction,
             alertLevel = AlertLevel.NONE,
             signalQuality = detection.signalQuality,
-            beatCount = intervals.size
+            beatCount = intervals.size,
+            hrvQuality = hrvQuality.toFloat(),
+            hrvHeld = hrvHeld
         )
 
         // alerts require a trusted HRV weight; heart rate alone cannot tell exertion
@@ -713,6 +797,10 @@ class SessionRepositoryImpl(
 
         /** How often the rolling window is re-analysed*/
         const val ANALYSIS_INTERVAL_MS = 1_000L
+
+        /** Published RMSSD is the median of this many recent gate-passing windows (~5 s at
+         * the analysis cadence) — the session-time counterpart of calibration's median*/
+        const val RMSSD_MEDIAN_WINDOWS = 5
 
         /** Two minutes: PPG samples at 25 Hz and is noisy, so many beats are needed for the
          * windowed medians to settle*/

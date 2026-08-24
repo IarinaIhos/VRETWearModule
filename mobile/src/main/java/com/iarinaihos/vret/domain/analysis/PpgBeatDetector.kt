@@ -27,7 +27,21 @@ object PpgBeatDetector {
     /** 240 bpm*/
     private const val HIGH_HZ = 4.0
 
-    private const val REFRACTORY_MS = 300
+    /**
+     * Default minimum spacing between beats. Deliberately permissive — 200 bpm — because with
+     * no baseline there is nothing better to assume. See [refractoryFromBaseline] for the
+     * session-time value.
+     */
+    const val REFRACTORY_MS = 300
+
+    /**
+     * Ceiling for the baseline-derived refractory: 400 ms keeps genuine beats detectable up
+     * to 150 bpm even for a patient whose resting rate is slow. Raising this trades exposure
+     * headroom for artefact rejection — a VRET session can legitimately reach well above the
+     * resting rate.
+     */
+    const val MAX_REFRACTORY_MS = 400
+
     private const val THRESHOLD_FRACTION = 0.35
     private const val THRESHOLD_PERCENTILE = 0.90
 
@@ -47,7 +61,8 @@ object PpgBeatDetector {
         greenStatus: List<Int> = emptyList(),
         samplingHz: Int,
         malikNeighbours: Int = MotionConfig.MALIK_NEIGHBOURS,
-        malikThreshold: Double = MotionConfig.MALIK_THRESHOLD
+        malikThreshold: Double = MotionConfig.MALIK_THRESHOLD,
+        refractoryMs: Int = REFRACTORY_MS
     ): Result {
         if (samplingHz <= 0 || green.size < samplingHz) {
             return Result(emptyList(), emptyList(), 0f)
@@ -63,7 +78,7 @@ object PpgBeatDetector {
         val prepared = DoubleArray(green.size) { green[it] - mean }
         val filtered = Biquad.bandPass(samplingHz, LOW_HZ, HIGH_HZ).filtfilt(prepared)
 
-        val peaks = pickPeaks(filtered, usable, samplingHz)
+        val peaks = pickPeaks(filtered, usable, samplingHz, refractoryMs)
 
         // intervals are measured between fractional peak positions
         val refined = peaks.map { refinePeakPosition(filtered, it) }
@@ -96,12 +111,30 @@ object PpgBeatDetector {
             BooleanArray(size) { greenStatus[it] == STATUS_OK }
         }
 
+    /**
+     * The session-time refractory, derived from this patient's own resting rhythm.
+     *
+     * The dicrotic notch trails the systolic peak at roughly a third to half of the beat
+     * period, which is exactly where a fixed 300 ms refractory stops protecting a slow
+     * resting heart: at 66 bpm the notch lands ~350–450 ms after the peak, clears the
+     * refractory, and every beat counted twice turns RMSSD into noise pinned high. Half the
+     * calibrated mean RR keeps the notch inside the dead zone; the clamp keeps the dead zone
+     * from swallowing genuine beats when the patient's rate rises under exposure.
+     */
+    fun refractoryFromBaseline(baselineMeanRrMs: Double): Int =
+        if (baselineMeanRrMs <= 0.0) {
+            REFRACTORY_MS
+        } else {
+            (baselineMeanRrMs * 0.5).roundToInt().coerceIn(REFRACTORY_MS, MAX_REFRACTORY_MS)
+        }
+
     private fun pickPeaks(
         filtered: DoubleArray,
         usable: BooleanArray,
-        samplingHz: Int
+        samplingHz: Int,
+        refractoryMs: Int
     ): List<Int> {
-        val refractorySamples = (REFRACTORY_MS * samplingHz / 1000).coerceAtLeast(1)
+        val refractorySamples = (refractoryMs * samplingHz / 1000).coerceAtLeast(1)
 
         // threshold relative to the 90th percentile of the filtered signal
         val reference = percentile(filtered, THRESHOLD_PERCENTILE)

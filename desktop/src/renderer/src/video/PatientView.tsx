@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { Modal } from '../presentation/components/Modal'
 import { formatClock } from '../presentation/format'
@@ -46,13 +46,15 @@ export function PatientView({ sessionId }: { readonly sessionId: string }): JSX.
    * have to press a button to see what the patient sees. The button stays regardless: it is
    * the retry control, and a therapist must never be without one.
    */
-  const autoStarted = useRef(false)
   const headsetAttached = vr !== null
+  const neverNegotiated = video.negotiationId === null
   useEffect(() => {
-    if (!headsetAttached || autoStarted.current) return
-    autoStarted.current = true
+    // Keyed on "no negotiation yet" rather than a ref: the hook clears its negotiation on
+    // teardown, so React's dev-mode double mount lands on a clean start instead of a closed
+    // peer that nothing will ever restart.
+    if (!headsetAttached || !neverNegotiated || video.phase !== 'idle') return
     video.start()
-  }, [headsetAttached, video.start])
+  }, [headsetAttached, neverNegotiated, video.phase, video.start])
 
   // A stale stream stops the recording and saves it — recording a frozen frame is recording
   // nothing, and the file must never be lost to the freeze that ended it.
@@ -63,8 +65,11 @@ export function PatientView({ sessionId }: { readonly sessionId: string }): JSX.
   const live = video.phase === 'streaming' && !video.stale
   const showStale = video.stale
   const showFailed = !showStale && video.phase === 'failed'
+  // Connected for seconds with no frame is a different fact from "still connecting": the
+  // transport is fine and the headset is sending nothing — the therapist should know which.
+  const showSilent = !showStale && video.phase === 'connecting' && video.connectedWithoutFrames
   const showConnecting =
-    !showStale && (video.phase === 'requesting' || video.phase === 'connecting')
+    !showStale && !showSilent && (video.phase === 'requesting' || video.phase === 'connecting')
   const showIdle = video.phase === 'idle'
 
   const startLabel = video.phase === 'idle' ? 'Start video' : 'Restart video'
@@ -80,31 +85,42 @@ export function PatientView({ sessionId }: { readonly sessionId: string }): JSX.
 
   return (
     <div className="dash-panel video-panel">
-      <div className="card-head" style={{ marginBottom: 0 }}>
-        <h3 style={{ margin: 0 }}>Patient view</h3>
-        <div className="cluster" style={{ gap: 6 }}>
-          {/* Secondary indicators: what the transport and the headset CLAIM. The overlay on
-              the picture is the only verdict. */}
-          <span
-            className={video.connectionState === 'connected' ? 'pill ok' : 'pill'}
-            title="WebRTC connection state — a claim, not proof of moving pictures"
-          >
-            {video.connectionState ?? 'no connection'}
-          </span>
-          {vr !== null && (
-            <span
-              className={vr.videoStreaming ? 'pill ok' : 'pill'}
-              title="What the headset reports about its own sending"
-            >
-              {vr.videoStreaming ? 'headset streaming' : 'headset not streaming'}
-            </span>
-          )}
-        </div>
+      <div className="card-head">
+        <h3>Patient view</h3>
+        {/* Secondary indicators: what the transport and the headset CLAIM, in one line of
+            small text. The overlay on the picture is the only verdict. */}
+        <span
+          className="tiny muted video-status"
+          title="Connection state and the headset's own report — claims, not proof of moving pictures"
+        >
+          {video.connectionState ?? 'no connection'}
+          {vr !== null && ` · ${vr.videoStreaming ? 'headset streaming' : 'headset not streaming'}`}
+        </span>
       </div>
 
       <div className="video-frame">
         {/* muted is required for autoplay; the contract carries no audio track anyway. */}
         <video ref={video.videoRef} autoPlay playsInline muted />
+
+        {(import.meta.env.DEV || showSilent) && video.negotiationId !== null && (
+          <div className="video-diag">
+            {video.negotiationId.slice(0, 8)} · ice {video.iceConnectionState ?? '—'}
+            {video.inbound !== null &&
+              ` · rx ${video.inbound.packetsReceived} pkts / ${video.inbound.framesReceived} fr` +
+                ` / ${video.inbound.framesDecoded} dec · ${video.inbound.codec ?? '?'}` +
+                (video.inbound.trackMuted === true ? ' · track muted' : '')}
+            {' · '}pair{' '}
+            {video.candidatePairType === null ? (
+              '—'
+            ) : video.candidatePairType === 'relay' ? (
+              // Impossible without a TURN server, which this build never configures — seeing
+              // this is a bug by definition, and it should be unmissable.
+              <strong style={{ color: '#ff6b5e' }}>RELAY — BUG</strong>
+            ) : (
+              video.candidatePairType
+            )}
+          </div>
+        )}
 
         {recorder.recording && (
           <div className="rec-indicator">
@@ -139,7 +155,30 @@ export function PatientView({ sessionId }: { readonly sessionId: string }): JSX.
 
         {showConnecting && (
           <div className="video-overlay">
-            <span className="tiny">Connecting to the headset&hellip;</span>
+            <div className="stack" style={{ alignItems: 'center', gap: 8 }}>
+              <span className="tiny">Connecting to the headset&hellip;</span>
+              {/* The retry control lives on every non-live state — a therapist must never
+                  be left waiting on a spinner with nothing to press. */}
+              <button type="button" className="btn white sm" onClick={video.start}>
+                Restart video
+              </button>
+            </div>
+          </div>
+        )}
+
+        {showSilent && (
+          <div className="video-overlay">
+            <div className="stack" style={{ alignItems: 'center', gap: 8 }}>
+              <strong>Connected, but no video is arriving</strong>
+              <span className="tiny">
+                {video.inbound === null || video.inbound.packetsReceived === 0
+                  ? 'The headset is not sending any frames.'
+                  : `Packets arrive (${video.inbound.codec ?? 'unknown codec'}) but none decode.`}
+              </span>
+              <button type="button" className="btn white sm" onClick={video.start}>
+                Restart video
+              </button>
+            </div>
           </div>
         )}
 
@@ -188,21 +227,6 @@ export function PatientView({ sessionId }: { readonly sessionId: string }): JSX.
           </span>
         )}
 
-        {import.meta.env.DEV && (
-          <span className="tiny muted" style={{ marginLeft: 'auto' }}>
-            {video.negotiationId?.slice(0, 8) ?? '—'} · ice {video.iceConnectionState ?? '—'} ·
-            pair{' '}
-            {video.candidatePairType === null ? (
-              '—'
-            ) : video.candidatePairType === 'relay' ? (
-              // Impossible without a TURN server, which this build never configures — seeing
-              // this is a bug by definition, and it should be unmissable.
-              <strong style={{ color: 'var(--red, #D93B30)' }}>RELAY — BUG</strong>
-            ) : (
-              video.candidatePairType
-            )}
-          </span>
-        )}
       </div>
 
       {confirming && (

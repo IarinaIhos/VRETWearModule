@@ -255,8 +255,9 @@ class CalibrationRepositoryImpl : CalibrationRepository {
         /** Matches the session's stride closely enough; 2 s over 120 s gives ~45 windows */
         const val WINDOW_STRIDE_SECONDS = 2
 
-        /** A window must be one the session itself would mostly trust before it may vote */
-        const val WINDOW_QUALITY_MIN = 0.5
+        /** A window must be one the session itself would trust before it may vote — the
+         * shared gate, so baseline and live figures are held to one standard. */
+        const val WINDOW_QUALITY_MIN = MotionConfig.WINDOW_QUALITY_MIN
 
         /** Fewer usable windows than this cannot support a median worth calling a baseline */
         const val MIN_USABLE_WINDOWS = 12
