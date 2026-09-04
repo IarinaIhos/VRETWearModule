@@ -73,8 +73,19 @@ data class AlertThresholds(
         const val PNN50_HIGH_DROP = 0.60
 
         /** The anxiety index is itself a fractional drop from baseline, so these are absolute. */
-        const val ANXIETY_ELEVATED = 0.30
-        const val ANXIETY_HIGH = 0.50
+        /**
+         * Lowered from 0.30/0.50 on 2026-09-02, after the seated-stressor test: a genuine 39%
+         * RMSSD response fused (then still equal-weighted) to 0.21 against a session background
+         * of 0.05-0.08, so the old anchor sat above real responses and the new one sits well
+         * above background. With the 0.7 HRV fusion prior, ELEVATED at 0.20 corresponds to a
+         * sustained ~29% RMSSD drop at a calm heart, or a 20% drop when HR is unavailable.
+         *
+         * PROVISIONAL until the false-alarm protocols re-run clean - see the addendum in
+         * docs/REMEASUREMENT_15S.md. anxietyFromHr anchors to these constants, so the HR
+         * term rescales with them by construction.
+         */
+        const val ANXIETY_ELEVATED = 0.20
+        const val ANXIETY_HIGH = 0.40
 
         fun fromBaseline(profile: CalibrationProfile): AlertThresholds = AlertThresholds(
             rmssdElevated = profile.baselineRmssd * (1 - RMSSD_ELEVATED_DROP),

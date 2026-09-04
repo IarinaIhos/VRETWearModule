@@ -47,7 +47,14 @@ data class MotionConfig(
     val alertMaxHoldMs: Long = ALERT_MAX_HOLD_MS,
 
     /** EMA constant for the anxiety estimate, before confidence scaling*/
-    val smoothingAlpha: Double = SMOOTHING_ALPHA
+    val smoothingAlpha: Double = SMOOTHING_ALPHA,
+
+    /** Fusion priors: how much each term counts when both are fully trusted. HRV above HR
+     * because RMSSD is the primary construct and HR the corroboration - an equal average let
+     * an indifferent heart rate halve a genuine vagal response (measured 2026-09-02: a 39%
+     * RMSSD drop under an objective stressor fused to 0.21 and fired nothing)*/
+    val hrvPrior: Double = HRV_PRIOR,
+    val hrPrior: Double = HR_PRIOR
 ) {
     init {
         require(gravityCounts > 0.0) { "gravityCounts must be positive" }
@@ -61,6 +68,7 @@ data class MotionConfig(
             "persistence needs M within 1..N"
         }
         require(smoothingAlpha in 0.0..1.0) { "smoothingAlpha must be a fraction" }
+        require(hrvPrior > 0.0 && hrPrior > 0.0) { "fusion priors must be positive" }
     }
 
     companion object {
@@ -68,8 +76,13 @@ data class MotionConfig(
          * packet timestamps*/
         const val ACC_SAMPLE_HZ = 25
 
-        /** Matches PpgWindow.DEFAULT_WINDOW_MS*/
-        const val WINDOW_SECONDS = 30
+        /** Matches PpgWindow.DEFAULT_WINDOW_MS. 15 s rather than the earlier 30 s: RMSSD is
+         * built from successive differences and remains defensible over ultra-short windows,
+         * and halving the window roughly halves the time a response needs to dominate it.
+         * Calibration uses the same constant, so baseline and live figures stay the same
+         * estimator. Changing this invalidates stored baselines and the measured false-alarm
+         * protocols*/
+        const val WINDOW_SECONDS = 15
 
         /** Matches SessionRepositoryImpl.ANALYSIS_INTERVAL_MS*/
         const val WINDOW_STRIDE_SECONDS = 1
@@ -162,5 +175,12 @@ data class MotionConfig(
         }
 
         const val SMOOTHING_ALPHA = 0.3
+
+        /** Fusion priors (see the field docs). With HRV absent the priors cancel and HR takes
+         * over fully; with both present, a calm trusted RMSSD is allowed to discount an HR
+         * rise (the attribution argument) but a calm HR only mutes - never halves - a real
+         * RMSSD drop. 0.7/0.3 keeps a pure-HRV response at 70% of its own magnitude*/
+        const val HRV_PRIOR = 0.7
+        const val HR_PRIOR = 0.3
     }
 }

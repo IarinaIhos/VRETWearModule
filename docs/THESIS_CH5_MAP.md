@@ -205,11 +205,34 @@ at 0.12 g as a *detector* property per-patient calibration may never raise); sti
 gating 51 % → 15–16 % after Malik (46 % → 16 % in the final session).
 
 **5.6.5 Anxiety estimation and alert logic** (`AnxietyEstimator`, `AlertEvaluator`).
-- Fusion: `raw = (w_hr·a_hr + w_hrv·a_hrv)/(w_hr + w_hrv)`; a_hr anchored piecewise to the
-  alert thresholds (+15 % → 0.30, +30 % → 0.50) so the two terms share a scale; confidence =
-  max(w_hr, w_hrv); EMA `s += confidence·α·(raw − s)`, α = 0.3, **seeded** with the first raw
-  value (a patient aroused at session start must not read calm for half a minute); zero total
-  weight ⇒ hold, exactly.
+- Fusion is **prior-weighted, not an equal average** (changed 2026-09-02):
+  `raw = (0.3·w_hr·a_hr + 0.7·w_hrv·a_hrv)/(0.3·w_hr + 0.7·w_hrv)` — RMSSD is the construct,
+  HR the corroboration. Motivate with the measured failure: a seated stressor produced a 39 %
+  RMSSD drop with HR unmoved, and the equal average halved it below every anchor. The priors
+  cancel when HRV is zero-weighted (movement), so HR-only behaviour is unchanged; a
+  trusted-calm RMSSD still discounts an uncorroborated HR rise (attribution, kept on purpose).
+  a_hr is anchored piecewise to the alert-threshold constants (+15 % → ELEVATED, +30 % → HIGH)
+  so it rescales with them by construction; confidence = max(w_hr, w_hrv); EMA
+  `s += confidence·α·(raw − s)`, α = 0.3, **seeded** with the first raw value (a patient
+  aroused at session start must not read calm for half a minute); zero total weight ⇒ hold,
+  exactly. Anchors 0.20/0.40 (lowered from 0.30/0.50, same evidence), **provisional until the
+  false-alarm protocols re-run** — see the 2026-09-02 addendum in REMEASUREMENT_15S.md.
+- **Claims discipline for this subsection.** The *direction* of the priors is
+  literature-supported (dual innervation: mild stress as vagal withdrawal moves the vagally
+  mediated measures before the rate; HRV consistently more sensitive to anxiety than HR
+  itself), but **0.7/0.3 is a tuned constant** — present it as tuned against the measured
+  failure and pre-registered, never as derived from a source. Write RMSSD as *"predominantly
+  vagally mediated"*, not a pure vagal readout — a published critique argues it is partly
+  confounded by mean heart rate, and the hedge costs one word. And state the structural
+  consequence honestly: weighting HRV higher raises exposure to HRV-specific corruption, so
+  the ratio safety net and the post-Malik survivor gate are *more* load-bearing than under the
+  equal average — which is why both exist and both are tested.
+- **Anchor framing**: the 0.20/0.40 anchors are *consistent with* the acute-stress literature
+  (typical mental-stress RMSSD decreases sit in the 20–40 % band, so ELEVATED ≈ a 29 % drop
+  at a calm heart lies inside the observed response range, not below ordinary variation) but
+  are *placed* by calibration against the system's own measured noise floor (background
+  0.05–0.08, a 2.5× margin) — that is the correct justification structure: literature bounds
+  the plausible band, one's own noise floor picks the point.
 - Alerts: fused index is the **sole** trigger (raw metrics display-only) — motivate with the
   attribution argument and the measured case (arm-waving, HR 111 = +66 %, 12 false HIGH
   alerts before; 0 after); `w_hrv ≥ 0.5` gate (never `w_hr` — HR cannot attribute); 3-of-5
@@ -241,9 +264,17 @@ kotlinx.serialization throughout.
 ## 5.7 Calibration Subsystem
 
 **5.7.1 Two-phase protocol.** Phase A: 120 s seated, mandatory; also measures the still-wrist
-noise floor (p95) and level. Phase B: 120 s standing/walking calmly, therapist-guided,
-**optional by design** (skippable for seated scenarios; the session runs identically without
-it — cite the bit-identical fallback test). Phase B extends A and can never damage it: on
+noise floor (p95) and level. **Capture conditions are part of the protocol** (2026-09-03):
+quiet rest with *spontaneous breathing* — no relaxation or breathing exercises, because slow
+deep breathing inflates RMSSD mechanically through respiratory sinus arrhythmia, and a
+baseline captured that way biases every session reading towards arousal in a way no
+downstream processing can undo. The baseline is defined as the *same-day maximal-calm
+reference under that instruction* — the patient settled by rest, not coached; measured on
+2026-09-02, the same subject's clean captures spanned 32–66 ms within an hour across states,
+which is physiology (short-term RMSSD test-retest reliability is only moderate), not
+instrument error. Phase B: 120 s standing/walking calmly, therapist-guided, **optional by
+design** (skippable for seated scenarios; the session runs identically without it — cite the
+bit-identical fallback test). Phase B extends A and can never damage it: on
 failure the phone returns to `ready`, baseline intact. Driven by `CALIBRATE` /
 `CALIBRATE_MOVING` commands; UI shows the same countdown for both.
 
@@ -470,6 +501,11 @@ step rather than an open design problem, and belongs in future work with the H10
 | Wrist cadence of a casual walk | 0.78 Hz (stride, not step) | 5.6.4 |
 | Mixed still/walk session | 285 s, 126 samples, 0 false alerts | 5.6.5 |
 | VR command round trip | ack → completed within ~1 s, end-to-end 2026-08-17 | 5.11.4 |
+| True positive, seated stressor (new fusion/anchors) | 2 ELEVATED alerts, peak index 0.325 (predicted 0.29–0.33) | 5.6.5 / eval |
+| False-alarm re-run, arm-waving @ up to 0.88 g | 0 motion-induced alerts; index ≤ 0.117, confidence ~0.01 during waving | 5.6.5 / eval |
+| False-alarm re-run, still/walk | 0 alerts during walking; every observed alert coincided with a contemporaneous anxiety annotation | 5.6.5 / eval |
+| Phase B artefact figure under final protocol | +17 % (vs +40 %/+123 % under coached-calm captures) | 5.7.3 |
+| Anchors/priors validation status | 0.20/0.40 and 0.7/0.3 validated 2026-09-03; provisional label lifted | 5.6.5 |
 
 ## Requirements traceability (backbone for the validation chapter)
 

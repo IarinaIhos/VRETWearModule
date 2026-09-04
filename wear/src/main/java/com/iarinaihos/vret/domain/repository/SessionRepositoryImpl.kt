@@ -167,6 +167,9 @@ class SessionRepositoryImpl(
 
     private companion object {
         const val TAG = "VRET_WEAR"
-        const val FLUSH_INTERVAL_MS = 2_000L
+        /** One second, matching the phone's analysis cadence: with the foreground service's
+         * wake lock keeping this timer on schedule, each flush delivers one packet and the
+         * phone produces one reading per flush, so the flush interval IS the display cadence*/
+        const val FLUSH_INTERVAL_MS = 1_000L
     }
 }

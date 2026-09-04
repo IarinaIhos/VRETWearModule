@@ -568,8 +568,22 @@ class SessionRepositoryImpl(
          * latency for immunity to single-window residue.
          */
         val hrvQuality = weights.hrvFromQuality
+        /*
+         * The survivor count is part of the gate, not just the quality terms.
+         *
+         * Found live on 2026-09-02 with an angry (isometrically tense) subject: detection
+         * collapsed, the Malik filter rejected the majority of intervals, and windows with one
+         * or two survivors still passed here — their consistency was tolerable and the ratio
+         * term is skipped on a degenerate series. RMSSD computed over two intervals is 0.0 or
+         * a coin toss; published as trusted it poisoned the held median, and against a
+         * baseline of 50 an RMSSD of 0 reads as a 100% drop — an anxiety index of 1.0 with an
+         * alert-eligible weight. Too few survivors is corruption's signature, and the window
+         * holds like any other bad one.
+         */
         val hrvTrusted =
-            hrvQuality >= MotionConfig.WINDOW_QUALITY_MIN && detection.hasUsableBeats
+            hrvQuality >= MotionConfig.WINDOW_QUALITY_MIN &&
+                detection.hasUsableBeats &&
+                intervals.size >= PpgBeatDetector.MIN_INTERVALS_FOR_HRV
         val published: TrustedHrv
         val hrvHeld: Boolean
         if (hrvTrusted) {
@@ -634,8 +648,11 @@ class SessionRepositoryImpl(
         )
 
         // alerts require a trusted HRV weight; heart rate alone cannot tell exertion
-        // from anxiety
-        val alerts = evaluator?.evaluate(sample, weights.hrv).orEmpty()
+        // from anxiety. Figures published raw because nothing trusted exists yet this
+        // session carry no alert authority at all - only trusted windows and holds of
+        // trusted windows may feed the gate.
+        val alertWeight = if (hrvTrusted || hrvHeld) weights.hrv else 0.0
+        val alerts = evaluator?.evaluate(sample, alertWeight).orEmpty()
         val withLevel = sample.copy(
             alertLevel = evaluator?.overallLevel() ?: AlertLevel.NONE
         )

@@ -21,6 +21,7 @@ import { inSessionOrder } from '@domain/note'
 
 import { LineChart, type Series } from '../components/LineChart'
 import { MetricTile } from '../components/MetricTile'
+import { WaveformChart } from '../components/WaveformChart'
 import { NoteComposer } from '../components/NoteComposer'
 import { SessionActions, SessionFeedback } from '../components/SessionControls'
 import { VrControls } from '../components/VrControls'
@@ -94,6 +95,18 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
   const showClock = hasSessionClock(stage) && startedAtMs !== null
 
   const isLive = stage === 'running' || stage === 'paused'
+
+  /*
+   * Which calibration phase the countdown belongs to. The phone publishes one `calibrating`
+   * state for both, so the console tells them apart by the last calibration command it sent —
+   * the guidance for the two captures is opposite (be still vs. move calmly), and showing
+   * Phase A's "keep still" card during a movement capture instructs the therapist to ruin it.
+   * With no command in the feed (a console joining mid-capture), resting is the safe default.
+   */
+  const lastCalibration = [...phoneCommands]
+    .reverse()
+    .find((c) => c.type === 'CALIBRATE' || c.type === 'CALIBRATE_MOVING')
+  const isMovingCapture = lastCalibration?.type === 'CALIBRATE_MOVING'
 
   /*
    * A moving window, not the whole session.
@@ -229,16 +242,34 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
             <div className="dash-panel notes-panel">
               <h3>Notes</h3>
               {therapist !== null && (
-                <NoteComposer
-                  placeholder={`Note… stamped ${formatClock(elapsedMs)}`}
-                  submitLabel="Add"
-                  onSubmit={(text) =>
-                    addSessionNote(sessionId, text, showClock ? elapsedMs : null, {
-                      id: therapist.id,
-                      name: therapist.displayName || therapist.email
-                    })
-                  }
-                />
+                <>
+                  {/*
+                    * One tap instead of typing, because SUDS ratings are taken mid-exposure
+                    * with the therapist's eyes on the patient. Deliberately transcribed as an
+                    * ordinary note ("suds: N") rather than a new record type: it lands in the
+                    * same pipeline — stamped with the session clock, saved immediately,
+                    * rendered in the report beside the charts — and every existing consumer
+                    * keeps working.
+                    */}
+                  <SudsScale
+                    onRate={(value) =>
+                      addSessionNote(sessionId, `suds: ${value}`, showClock ? elapsedMs : null, {
+                        id: therapist.id,
+                        name: therapist.displayName || therapist.email
+                      })
+                    }
+                  />
+                  <NoteComposer
+                    placeholder={`Note… stamped ${formatClock(elapsedMs)}`}
+                    submitLabel="Add"
+                    onSubmit={(text) =>
+                      addSessionNote(sessionId, text, showClock ? elapsedMs : null, {
+                        id: therapist.id,
+                        name: therapist.displayName || therapist.email
+                      })
+                    }
+                  />
+                </>
               )}
               <div className="notes-list">
                 {sessionNotes.length === 0 ? (
@@ -292,6 +323,89 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
               )}
             </div>
 
+            {/* Every reading against the baseline it is judged by — a raw RMSSD means nothing
+                without this patient's resting figure beside it. Full width and first, because
+                the current values are what a glance at the console is for. */}
+            <div className="dash-panel" style={{ marginTop: 12 }}>
+              {/* One white frame holding the whole row, styled like the grid's cards. The
+                  class's 2x2 tile shape fitted the old card, so the columns are overridden. */}
+              <div className="stat-card" style={{ minHeight: 0, justifyContent: 'center' }}>
+                <div
+                  className="now-grid"
+                  style={{
+                    gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
+                    gridTemplateRows: 'none',
+                    justifyItems: 'center',
+                    textAlign: 'center'
+                  }}
+                >
+                <MetricTile
+                  label="Heart rate"
+                  value={String(snapshot.sample?.hr ?? '—')}
+                  unit="bpm"
+                  metric="HEART_RATE"
+                  reading={snapshot.sample?.hr}
+                  baseline={baseline?.baselineHr}
+                />
+                <MetricTile
+                  label="RMSSD"
+                  value={
+                    snapshot.sample === null ? '—' : formatNumber(snapshot.sample.rmssd)
+                  }
+                  unit="ms"
+                  metric="RMSSD"
+                  reading={snapshot.sample?.rmssd}
+                  baseline={baseline?.baselineRmssd}
+                />
+                <MetricTile
+                  label="Anxiety index"
+                  value={
+                    snapshot.sample === null
+                      ? '—'
+                      : formatNumber(snapshot.sample.anxietyIndex, 2)
+                  }
+                  footnote="0 calm · 1 peak"
+                />
+                <MetricTile
+                  label="Signal quality"
+                  value={
+                    snapshot.sample === null
+                      ? '—'
+                      : formatPercent(snapshot.sample.signalQuality)
+                  }
+                  tone={
+                    snapshot.sample !== null && !snapshot.sample.isReliable
+                      ? 'flag'
+                      : 'plain'
+                  }
+                  footnote={
+                    snapshot.sample !== null && !snapshot.sample.isReliable
+                      ? 'below threshold'
+                      : undefined
+                  }
+                />
+                {/* Beside signal quality on purpose: the two answer the same question from
+                    opposite directions — was the light clean, and was the wrist still. A
+                    window can pass one and fail the other. */}
+                <MetricTile
+                  label="Wrist motion"
+                  value={
+                    snapshot.sample?.motionLevel == null
+                      ? '—'
+                      : formatNumber(snapshot.sample.motionLevel, 3)
+                  }
+                  unit={snapshot.sample?.motionLevel == null ? undefined : 'g'}
+                  tone={motionTone(snapshot.sample?.confidence)}
+                  footnote={
+                    snapshot.sample?.motionLevel == null
+                      ? 'no motion data'
+                      : `confidence ${formatPercent(snapshot.sample.confidence)}`
+                  }
+                />
+                </div>
+              </div>
+            </div>
+
             {/* No heading: four labelled charts do not need a word telling you they are charts,
                 and the row it occupied is height the charts can use. */}
             <div className="stats-container">
@@ -320,75 +434,12 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
                   times={recentTimes}
                   baseline={null}
                 />
-                {/* Every reading against the baseline it is judged by — a raw RMSSD means
-                    nothing without this patient's resting figure beside it. */}
+                {/* The raw trace, scrolled continuously on the animation clock rather than
+                    stepped once per update — the one place the display is smoother than its
+                    delivery. In the grid with the trends it derives from. */}
                 <div className="stat-card">
-                  <h3 style={{ fontSize: 13, marginBottom: 10 }}>Now</h3>
-                  <div className="now-grid">
-                    <MetricTile
-                      label="Heart rate"
-                      value={String(snapshot.sample?.hr ?? '—')}
-                      unit="bpm"
-                      metric="HEART_RATE"
-                      reading={snapshot.sample?.hr}
-                      baseline={baseline?.baselineHr}
-                    />
-                    <MetricTile
-                      label="RMSSD"
-                      value={
-                        snapshot.sample === null ? '—' : formatNumber(snapshot.sample.rmssd)
-                      }
-                      unit="ms"
-                      metric="RMSSD"
-                      reading={snapshot.sample?.rmssd}
-                      baseline={baseline?.baselineRmssd}
-                    />
-                    <MetricTile
-                      label="Anxiety index"
-                      value={
-                        snapshot.sample === null
-                          ? '—'
-                          : formatNumber(snapshot.sample.anxietyIndex, 2)
-                      }
-                      footnote="0 calm · 1 peak"
-                    />
-                    <MetricTile
-                      label="Signal quality"
-                      value={
-                        snapshot.sample === null
-                          ? '—'
-                          : formatPercent(snapshot.sample.signalQuality)
-                      }
-                      tone={
-                        snapshot.sample !== null && !snapshot.sample.isReliable
-                          ? 'flag'
-                          : 'plain'
-                      }
-                      footnote={
-                        snapshot.sample !== null && !snapshot.sample.isReliable
-                          ? 'below threshold'
-                          : undefined
-                      }
-                    />
-                    {/* Beside signal quality on purpose: the two answer the same question from
-                        opposite directions — was the light clean, and was the wrist still. A
-                        window can pass one and fail the other. */}
-                    <MetricTile
-                      label="Wrist motion"
-                      value={
-                        snapshot.sample?.motionLevel == null
-                          ? '—'
-                          : formatNumber(snapshot.sample.motionLevel, 3)
-                      }
-                      unit={snapshot.sample?.motionLevel == null ? undefined : 'g'}
-                      tone={motionTone(snapshot.sample?.confidence)}
-                      footnote={
-                        snapshot.sample?.motionLevel == null
-                          ? 'no motion data'
-                          : `confidence ${formatPercent(snapshot.sample.confidence)}`
-                      }
-                    />
-                  </div>
+                  <h3 style={{ fontSize: 13, marginBottom: 10 }}>PPG waveform</h3>
+                  <WaveformChart waveform={snapshot.waveform} height={150} />
                 </div>
               </div>
             </div>
@@ -452,6 +503,13 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
               <li>Watch worn snugly, high on the wrist, away from the wrist bone.</li>
               <li>Patient seated with their arm resting and still.</li>
               <li>No talking until the countdown finishes.</li>
+              {/* Slow, deep breathing inflates RMSSD mechanically (respiratory sinus
+                  arrhythmia) — a baseline captured that way biases every session reading
+                  towards arousal, and no downstream processing can undo it. */}
+              <li>
+                Breathing naturally — settle the patient with quiet rest, not relaxation or
+                breathing exercises.
+              </li>
             </ol>
           </section>
         )}
@@ -469,12 +527,27 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
               <div className="tiny muted">remaining</div>
             </div>
             <div className="card instructions">
-              <h3 style={{ marginBottom: 8 }}>Keep the patient still</h3>
-              <p className="tiny muted" style={{ lineHeight: 1.7 }}>
-                Arm resting on a surface, no talking. This capture becomes the reference for
-                every threshold in the session, so a restless one is worth abandoning rather
-                than accepting.
-              </p>
+              {isMovingCapture ? (
+                <>
+                  <h3 style={{ marginBottom: 8 }}>Keep the patient moving calmly</h3>
+                  <p className="tiny muted" style={{ lineHeight: 1.7 }}>
+                    Standing or walking slowly at an easy, steady pace, arms swinging
+                    naturally, no talking, breathing naturally. This capture measures what
+                    calm looks like for this patient while upright and moving; if it fails,
+                    the seated baseline is kept unchanged.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <h3 style={{ marginBottom: 8 }}>Keep the patient still</h3>
+                  <p className="tiny muted" style={{ lineHeight: 1.7 }}>
+                    Arm resting on a surface, no talking, breathing naturally — no relaxation
+                    or breathing exercises, which distort the reference. This capture becomes
+                    the reference for every threshold in the session, so a restless one is
+                    worth abandoning rather than accepting.
+                  </p>
+                </>
+              )}
             </div>
           </section>
         )}
@@ -587,6 +660,37 @@ export function LiveSessionScreen({ sessionId }: { readonly sessionId: string })
  * saying "measured" would be noise, and would train the therapist to stop reading this area of
  * the screen precisely before the one time it matters.
  */
+/**
+ * The subjective-units-of-distress quick scale: five buttons, one tap, one note.
+ *
+ * Ratings are asked for aloud ("how anxious, one to five?") while the patient is inside the
+ * scene, so the therapist has no hand free for a keyboard. Each press writes the note
+ * "suds: N" through the ordinary notes path — the moment of the rating matters as much as
+ * its value, and the session clock stamp is what lets the report lay subjective ratings
+ * against the physiological trace.
+ */
+function SudsScale({ onRate }: { readonly onRate: (value: number) => void }): JSX.Element {
+  return (
+    <div className="cluster" style={{ gap: 4, alignItems: 'center', marginBottom: 8, flexWrap: 'wrap' }}>
+      <span className="tiny muted" title="Subjective units of distress, rated by the patient">
+        SUDS
+      </span>
+      {/* 1-10 since 2026-09-03; sessions before that date were rated 1-5 — do not compare
+          raw values across the change. */}
+      {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((value) => (
+        <button
+          key={value}
+          type="button"
+          className="btn sm quiet"
+          onClick={() => onRate(value)}
+        >
+          {value}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function SignalTrustBanner({
   sample
 }: {

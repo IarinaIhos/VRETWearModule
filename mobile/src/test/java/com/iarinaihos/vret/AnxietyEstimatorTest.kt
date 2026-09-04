@@ -1,5 +1,6 @@
 package com.iarinaihos.vret
 
+import com.iarinaihos.vret.domain.analysis.AlertThresholds
 import com.iarinaihos.vret.domain.analysis.AnxietyEstimator
 import com.iarinaihos.vret.domain.analysis.MotionConfidence
 import com.iarinaihos.vret.domain.analysis.MotionConfig
@@ -201,13 +202,30 @@ class AnxietyEstimatorTest {
     }
 
     @Test
+    fun `an indifferent heart rate does not halve a genuine vagal response`() {
+        // The 2026-09-02 seated-stressor shape: RMSSD falls hard, HR does not move. Under the
+        // old equal average this fused to drop/2 and sat under every anchor; the priors keep a
+        // pure-HRV response at 70% of its own magnitude, above the ELEVATED anchor.
+        val estimator = AnxietyEstimator(profile)
+
+        // 40% drop at exactly baseline heart rate.
+        val result = estimator.update(rmssd = 30.0, hr = 60, weights = trusted)
+
+        assertEquals(0.7 * 0.4, result.raw, 1e-6)
+        assertTrue(
+            "a sustained response of this size must be able to alert",
+            result.raw >= AlertThresholds.ANXIETY_ELEVATED
+        )
+    }
+
+    @Test
     fun `the first window seeds the estimate rather than climbing from zero`() {
         val estimator = AnxietyEstimator(profile)
 
         // Both terms agree that the patient is aroused, so the fused value is unambiguous:
         //   RMSSD 20 against a baseline of 50  -> a 0.6 drop
-        //   HR 78 against a baseline of 60     -> a 30% rise, the HIGH anchor, so 0.50
-        //   fused, both fully weighted         -> (0.50 + 0.60) / 2 = 0.55
+        //   HR 78 against a baseline of 60     -> a 30% rise, the HIGH anchor, so 0.40
+        //   fused under the 0.7/0.3 priors     -> 0.3 * 0.40 + 0.7 * 0.60 = 0.54
         val result = estimator.update(rmssd = 20.0, hr = 78, weights = trusted)
 
         // Tolerance rather than exactness here: `HrvMetrics.anxietyIndex` returns a Float, so
@@ -215,7 +233,7 @@ class AnxietyEstimatorTest {
         // for a value bounded in 0..1, but it rules out an exact comparison against a decimal
         // literal - unlike the zero-weight tests above, where both sides travel the same path
         // and exactness is the point.
-        assertEquals(0.55, result.raw, 1e-6)
+        assertEquals(0.54, result.raw, 1e-6)
         // Seeded, not smoothed from zero. Climbing from zero would give alpha * raw = 0.165,
         // and a patient already aroused when the session opens would read as calm for the first
         // half minute.

@@ -78,7 +78,8 @@ class PpgWindow(private val windowMs: Long = DEFAULT_WINDOW_MS) {
     }
 
     companion object {
-        const val DEFAULT_WINDOW_MS = 30_000L
+        /** Matches MotionConfig.WINDOW_SECONDS*/
+        const val DEFAULT_WINDOW_MS = 15_000L
         private const val STATUS_UNKNOWN = -1
     }
 }

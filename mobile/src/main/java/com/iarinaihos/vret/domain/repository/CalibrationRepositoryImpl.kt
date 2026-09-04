@@ -252,7 +252,7 @@ class CalibrationRepositoryImpl : CalibrationRepository {
     }
 
     companion object {
-        /** Matches the session's stride closely enough; 2 s over 120 s gives ~45 windows */
+        /** Matches the session's stride closely enough; 2 s over 120 s gives ~53 windows */
         const val WINDOW_STRIDE_SECONDS = 2
 
         /** A window must be one the session itself would trust before it may vote — the

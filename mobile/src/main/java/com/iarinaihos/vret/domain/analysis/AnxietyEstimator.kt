@@ -70,7 +70,24 @@ class AnxietyEstimator(
         val fromHrv = HrvMetrics.anxietyIndex(rmssd, matchedRmssdBaseline(motionLevel)).toDouble()
         val fromHr = anxietyFromHr(hr, matchedHrBaseline(motionLevel))
 
-        val total = weights.hr + weights.hrv
+        /*
+         * The fusion is prior-weighted, not an equal average.
+         *
+         * Each term's weight is its confidence times a fixed prior — HRV high, HR low — because
+         * the two are not peers: RMSSD is the construct being measured and HR the corroboration.
+         * The equal average had a structural blind spot, found on 2026-09-02 with a seated
+         * patient under an objective stressor: RMSSD fell 39% while HR stood still, and the calm
+         * HR term halved the response to 0.21 — under every anchor. Mild seated anxiety is often
+         * exactly this shape (vagal withdrawal without chronotropy).
+         *
+         * The priors only matter when both terms carry weight. HRV zeroed by movement leaves
+         * raw = a_hr exactly as before; and a trusted-calm RMSSD still discounts an HR rise —
+         * that direction is the attribution argument working as intended, since an HR rise the
+         * variability does not corroborate is exertion's signature, not anxiety's.
+         */
+        val hrWeight = config.hrPrior * weights.hr
+        val hrvWeight = config.hrvPrior * weights.hrv
+        val total = hrWeight + hrvWeight
         val previous = smoothed
 
         /*
@@ -93,7 +110,7 @@ class AnxietyEstimator(
             )
         }
 
-        val raw = (weights.hr * fromHr + weights.hrv * fromHrv) / total
+        val raw = (hrWeight * fromHr + hrvWeight * fromHrv) / total
 
         /*
          * Seeded with the first raw value rather than with zero.

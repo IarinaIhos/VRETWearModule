@@ -14,6 +14,11 @@ import {
   formatPercent,
   formatSigned
 } from '../format'
+import {
+  buildSessionReportHtml,
+  downloadSessionReport,
+  reportFilename
+} from '../export/sessionReportHtml'
 import { useAuthStore } from '../state/authStore'
 import { useClinicStore } from '../state/clinicStore'
 import { useNotesStore } from '../state/notesStore'
@@ -32,6 +37,7 @@ const ALERT_WINDOW_MS = 15_000
  */
 export function SessionDetailScreen(): JSX.Element {
   const report = useClinicStore((state) => state.report)
+  const patient = useClinicStore((state) => state.selectedPatient)
   const isLoading = useClinicStore((state) => state.isLoading)
   const error = useClinicStore((state) => state.error)
 
@@ -112,9 +118,34 @@ export function SessionDetailScreen(): JSX.Element {
               : `${session.device.watchModel} · ${session.device.phoneModel} · v${session.device.appVersion}`}
           </span>
         </div>
-        <span className={session.status === 'aborted' ? 'pill crit' : 'pill'}>
-          {session.status === 'stopped' ? 'stopped normally' : session.status}
-        </span>
+        <div className="cluster">
+          <span className={session.status === 'aborted' ? 'pill crit' : 'pill'}>
+            {session.status === 'stopped' ? 'stopped normally' : session.status}
+          </span>
+          {/*
+            Built entirely from what this screen already loaded — the download is a rendering
+            of the report in hand, never a second fetch that could disagree with it.
+          */}
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => {
+              const code = patient?.patientCode ?? 'patient'
+              const html = buildSessionReportHtml(
+                report,
+                sessionNotes,
+                code,
+                therapist === null ? 'therapist' : therapist.displayName || therapist.email
+              )
+              downloadSessionReport(
+                html,
+                reportFilename(code, session.startedAtMs ?? session.createdAtMs)
+              )
+            }}
+          >
+            Download report
+          </button>
+        </div>
       </div>
 
       {summary === null ? (
